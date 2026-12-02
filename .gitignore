@@ -1,0 +1,18 @@
+# 설치하면 다시 생기는 것
+node_modules/
+dist/
+
+# 개인 기록과 설정 (저장소에 올리지 않는다)
+담벼락기록/
+_앱데이터/
+_보관함/
+settings.json
+.env
+.env.*
+
+# 로그와 컴퓨터가 만드는 파일
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
+.claude/
