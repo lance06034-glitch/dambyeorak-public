@@ -74,3 +74,16 @@ test('윈도우가 아니면 쓰지 않는다', (t) => {
   assert.equal(auto.available, false);
   assert.throws(() => auto.set(true));
 });
+
+test('묶어 낸 담벼락.exe: exe가 든 폴더가 앱 폴더이고, 앱 폴더를 따로 넘기지 않는다', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), '담벼락-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const home = path.join(base, '다운로드', '담벼락');
+  const auto = createAutoStart({ dir: path.join(base, 'Startup'), shell, appDir: home, target: path.join(home, '담벼락.exe'), passHome: false, platform: 'win32' });
+  auto.set(true);
+  assert.equal(auto.isOn(), true);
+  const link = shell.readShortcutLink(auto.file);
+  assert.equal(link.target, path.join(home, '담벼락.exe'));
+  assert.equal(link.args, '');
+  assert.equal(link.cwd, home);
+});

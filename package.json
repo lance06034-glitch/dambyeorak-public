@@ -1,7 +1,7 @@
 {
   "name": "dambyeorak",
   "productName": "담벼락",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "바탕화면 담벼락과 달력",
   "main": "electron/main.cjs",
@@ -9,7 +9,8 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "test": "node --test",
-    "postinstall": "node scripts/trim-locales.mjs"
+    "postinstall": "node scripts/trim-locales.mjs",
+    "pack": "vite build && node scripts/pack.mjs"
   },
   "dependencies": {
     "koffi": "^3.3.8",

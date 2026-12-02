@@ -158,7 +158,9 @@ function start() {
     dir: path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'),
     shell,
     target: process.execPath,
-    appDir: path.join(__dirname, '..'),
+    // 묶어 낸 담벼락.exe는 exe가 든 폴더가 앱 폴더(앱 코드는 resources\app), 개발용은 이 저장소 폴더
+    appDir: app.isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '..'),
+    passHome: !app.isPackaged,
   });
   reminders = createReminders(path.join(app.getPath('userData'), 'reminders.json'));
   openRoot(settings.get().root);

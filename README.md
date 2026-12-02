@@ -61,9 +61,19 @@ Windows 바탕화면에 두고 쓰는 담벼락 + 달력 앱입니다. 날짜를
   - 담벼락 안에서 먹는 키(글 쓰기 Ctrl + N, 일정 추가 Ctrl + E, 찾기 Ctrl + F 등 18가지): Ctrl이나 Alt + 글자·숫자, 또는 F키·Delete. 복사·붙여넣기 키와 Ctrl + 숫자는 쓸 수 없음. 바꾸면 단추에 적힌 키 안내도 따라 바뀜
   - 방향키, Page Up/Down, Esc, Ctrl + 1~9, 글자 크기 키는 바꿀 수 없음(표에 함께 보임). 겹치는 키는 알려 주고 그대로 둠
 
-## 다른 컴퓨터에서 실행하기
+## 설치 (선생님용)
 
-[Node.js](https://nodejs.org) 24 이상이 필요합니다.
+깃허브 첫 화면의 초록색 'Code → Download ZIP'은 **소스 코드**라서 받아도 바로 실행되지 않습니다(실행에 필요한 Electron과 화면 파일이 들어 있지 않음). 실행용은 따로 받으세요.
+
+1. [Releases(최신 버전)](https://github.com/lance06034-glitch/dambyeorak-public/releases/latest)에서 `dambyeorak-windows-x64-v버전.zip`을 받습니다(Windows 10·11 64비트).
+2. zip을 오른쪽 클릭 → '압축 풀기'로 풀고, 나온 `담벼락` 폴더를 원하는 곳(문서, 바탕화면 등)에 둡니다. zip 안에서 바로 실행하지 말고 꼭 풀어서 쓰세요.
+3. `담벼락` 폴더의 `담벼락.exe`를 두 번 누릅니다. 처음에 'Windows의 PC 보호' 창이 뜨면 '추가 정보' → '실행'을 누릅니다(서명하지 않은 프로그램이라 뜹니다).
+4. 기록은 `문서\담벼락기록`에 저장됩니다. 새 버전은 `담벼락` 폴더만 새것으로 바꾸면 되고, 기록과 설정은 그대로 남습니다.
+5. 윈도우를 켤 때 함께 켜려면 설정 › 화면·시작 › 자동 시작을 켭니다.
+
+## 다른 컴퓨터에서 실행하기 (개발용, 소스에서)
+
+[Node.js](https://nodejs.org) 24 이상이 필요합니다. 실행용 묶음(Releases에 올리는 zip)은 `npm run pack`으로 만듭니다(`release\담벼락\담벼락.exe`, `release\dambyeorak-windows-x64-v버전.zip`, `scripts/pack.mjs`).
 
 ```powershell
 npm install
@@ -121,7 +131,7 @@ node scripts\trim-locales.mjs
 - `electron/` 창, 저장, 바탕화면 고정 등 앱의 바탕
 - `src/` 화면
 - `test/` 자동 테스트 (`npm test`)
-- `scripts/` 아이콘 만들기
+- `scripts/` 아이콘 만들기, 언어 파일 정리, 실행용 묶음 만들기(`pack.mjs`)
 
 ## 진행 단계
 

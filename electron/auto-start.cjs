@@ -6,7 +6,9 @@ const path = require('node:path');
 const FILE = '담벼락.lnk';
 const MARK = '담벼락 자동 시작'; // 이 앱이 만든 바로 가기라는 표시
 
-function createAutoStart({ dir, shell, target, appDir, args = [], platform = process.platform }) {
+// appDir: 앱이 든 폴더(바로 가기의 대상이 이 안에 있으면 '이 앱'으로 본다), passHome: 대상 뒤에 앱 폴더를 넘길지
+// 개발용(electron.exe + 앱 폴더)은 passHome = true, 묶어 낸 담벼락.exe는 false(앱이 exe 옆 resources\app에 들어 있음)
+function createAutoStart({ dir, shell, target, appDir, args = [], passHome = true, platform = process.platform }) {
   const file = path.join(dir, FILE);
   const home = path.resolve(appDir);
   const available = platform === 'win32';
@@ -37,7 +39,7 @@ function createAutoStart({ dir, shell, target, appDir, args = [], platform = pro
     fs.mkdirSync(dir, { recursive: true });
     const made = shell.writeShortcutLink(file, taken ? 'replace' : 'create', {
       target,
-      args: [`"${home}"`, ...args].join(' '),
+      args: [...(passHome ? [`"${home}"`] : []), ...args].join(' '),
       cwd: home,
       description: MARK,
     });
