@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { KeepEdits, heldSet, importedNote, rowKey } from './ImportKeep.jsx';
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const NAME_KEY = 'wall.myName';
@@ -19,6 +20,7 @@ export default function DutySettings({ call, say }) {
   const [preview, setPreview] = useState(null);
   const [skip, setSkip] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
+  const [keep, setKeep] = useState(true); // 다시 넣을 때 직접 고친·지운 당번은 그대로
   const run = async (fn) => { setBusy(true); try { return await fn(); } finally { setBusy(false); } };
 
   async function make() {
@@ -40,18 +42,20 @@ export default function DutySettings({ call, say }) {
       return;
     }
     setSkip(new Set());
+    setKeep(true);
     setPreview(res.value);
   }
   async function apply() {
-    const chosen = preview.events.filter((_, i) => !skip.has(i));
-    const res = await run(() => call('applyRoster', preview.source, chosen));
+    const chosen = preview.events.filter((e, i) => !skip.has(i) && !held.has(rowKey(e)));
+    const res = await run(() => call('applyRoster', preview.source, chosen, keep));
     if (!res) return;
-    const { added, removed, token } = res.value;
+    const { added, token } = res.value;
     setPreview(null);
-    say(`${preview.title} 당번 ${added}건을 달력에 넣었습니다${removed ? `(전에 넣은 ${removed}건은 바꿈)` : ''}.`, { action: { label: '되돌리기', run: () => call('undoSchoolForm', token) } });
+    say(`${preview.title} 당번 ${added}건을 달력에 넣었습니다${importedNote(res.value)}.`, { action: { label: '되돌리기', run: () => call('undoSchoolForm', token) } });
   }
   const toggle = (i) => setSkip((old) => { const next = new Set(old); if (next.has(i)) next.delete(i); else next.add(i); return next; });
-  const count = preview ? preview.events.length - skip.size : 0;
+  const held = heldSet(preview, keep);
+  const count = preview ? preview.events.filter((e, i) => !skip.has(i) && !held.has(rowKey(e))).length : 0;
   const people = useMemo(() => (result ? result.counts.filter((c) => !c.skip) : []), [result]);
 
   return (
@@ -88,15 +92,16 @@ export default function DutySettings({ call, say }) {
         <div className="school-preview">
           <p>
             <b>{preview.name}</b> · {preview.me} 선생님 당번 {preview.events.length}건
-            {preview.replacing > 0 && <span className="quiet"> · 전에 넣은 {preview.replacing}건은 이것으로 바뀝니다</span>}
+            {preview.replacing - (keep ? preview.edited ?? 0 : 0) > 0 && <span className="quiet"> · 전에 넣은 {preview.replacing - (keep ? preview.edited ?? 0 : 0)}건은 이것으로 바뀝니다</span>}
           </p>
+          <KeepEdits preview={preview} keep={keep} onChange={setKeep} />
           <div className="school-list">
             {preview.events.map((e, i) => (
-              <label key={i} className={skip.has(i) ? 'off' : undefined}>
-                <input type="checkbox" checked={!skip.has(i)} onChange={() => toggle(i)} />
+              <label key={i} className={skip.has(i) || held.has(rowKey(e)) ? 'off' : undefined} title={held.has(rowKey(e)) ? '담벼락에서 직접 고치거나 지운 당번이라 넣지 않습니다' : undefined}>
+                <input type="checkbox" checked={!skip.has(i) && !held.has(rowKey(e))} disabled={held.has(rowKey(e))} onChange={() => toggle(i)} />
                 <span className="school-date">{label(e.date)}</span>
                 {e.time && <b>{e.time}</b>}
-                <span>{e.title}</span>
+                <span>{e.title}{held.has(rowKey(e)) && <span className="quiet"> · 고치거나 지운 당번이라 그대로 둠</span>}</span>
               </label>
             ))}
           </div>

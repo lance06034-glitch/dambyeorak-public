@@ -33,11 +33,19 @@ export function untilLabel(date, time, today, nowTime) {
 }
 
 // 알렸지만 아직 확인하지 않은 일정. 그사이 지우거나 옮긴 일정은 뺀다.
+// missed: 담벼락이 꺼져 있던 동안 알릴 때가 지나 버린 일정
 export function openAlerts(alerts, events) {
   return (alerts ?? [])
-    .map((a) => events.find((e) => e.id === a.id && e.date === a.date && e.time === a.time))
+    .map((a) => { const e = events.find((x) => x.id === a.id && x.date === a.date && x.time === a.time); return e && (a.missed ? { ...e, missed: true } : e); })
     .filter(Boolean)
     .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+}
+
+// 놓친 일정: '놓침 · 오늘 3시간 전' / '놓침 · 12월 5일'
+export function missedLabel(date, time, today, nowTime) {
+  if (date !== today) return `놓침 · ${Number(date.slice(5, 7))}월 ${Number(date.slice(8))}일`;
+  const ago = minutes(nowTime) - minutes(time);
+  return `놓침 · ${ago >= 60 ? `${Math.floor(ago / 60)}시간 전` : `${Math.max(ago, 0)}분 전`}`;
 }
 
 // 마지막 백업을 적는 말

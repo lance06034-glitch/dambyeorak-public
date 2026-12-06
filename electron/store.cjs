@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { summarize } = require('./summary.cjs');
 const { createFinder } = require('./search.cjs');
 const { cleanRemind } = require('./reminders.cjs');
+const { cleanSpan, cleanRepeat, cleanSkip } = require('../src/recur.mjs');
 const { createDepts } = require('./depts.cjs');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 
@@ -887,7 +888,8 @@ function createStore(rootDir) {
     return serial(readEvents);
   }
 
-  function addEvent({ id, date, time, title, noteId, remind, todo, doneAt, createdAt }) {
+  // source·importKey·updatedAt: 지운 일정을 되돌릴 때(문서에서 가져온 일정이면 그 표시까지 그대로) 쓴다.
+  function addEvent({ id, date, time, title, noteId, remind, todo, doneAt, createdAt, source, importKey: key, updatedAt, until, repeat, skip }) {
     return serial(async () => {
       assertDate(date);
       const t = cleanTitle(title);
@@ -906,14 +908,34 @@ function createStore(rootDir) {
         doneAt: todo && ISO(doneAt) ? doneAt : null,
         createdAt: createdAt || new Date().toISOString(),
       };
+      // 여러 날 일정(until)과 반복(repeat, 이 날만 지운 것 skip). 반복 일정은 할 일로 두지 않는다.
+      const span = cleanSpan(date, until);
+      if (span) event.until = span;
+      const rule = cleanRepeat(date, repeat);
+      if (rule) {
+        event.repeat = rule;
+        event.todo = false;
+        event.doneAt = null;
+        const skipped = cleanSkip(date, skip);
+        if (skipped.length) event.skip = skipped;
+      }
+      const src = typeof source === 'string' ? cleanTitle(source) : '';
+      if (src) {
+        event.source = src;
+        if (typeof key === 'string' && key.length <= 300) event.importKey = key;
+        if (ISO(updatedAt)) event.updatedAt = updatedAt;
+      }
       if (events.some((e) => e.id === event.id)) throw new Error('이미 있는 일정입니다.');
       await writeEvents([...events, event]);
+      // 지웠다가 되돌린 가져온 일정은 '지운 것' 목록에서 뺀다.
+      if (event.source && event.importKey) await setDismissed(event.source, (keys) => keys.filter((k) => k !== event.importKey));
       return event;
     });
   }
 
   // 고치기 전 일정도 함께 돌려줘서 되돌릴 수 있게 한다.
-  function updateEvent(id, { date, time, title, remind, todo }) {
+  // until·repeat: 넘기면 바꾸고(null이면 없앰), 안 넘기면 그대로 둔다.
+  function updateEvent(id, { date, time, title, remind, todo, until, repeat }) {
     return serial(async () => {
       assertDate(date);
       const t = cleanTitle(title);
@@ -929,6 +951,38 @@ function createStore(rootDir) {
         events[i].todo = Boolean(todo);
         if (!todo) events[i].doneAt = null;
       }
+      if (until !== undefined) {
+        const span = cleanSpan(date, until);
+        if (span) events[i].until = span; else delete events[i].until;
+      } else if (events[i].until && !cleanSpan(date, events[i].until)) delete events[i].until;
+      if (repeat !== undefined) {
+        const rule = cleanRepeat(date, repeat);
+        if (rule) events[i].repeat = rule; else { delete events[i].repeat; delete events[i].skip; }
+      }
+      if (events[i].repeat) {
+        events[i].repeat = cleanRepeat(date, events[i].repeat) ?? { freq: events[i].repeat.freq };
+        events[i].todo = false;
+        events[i].doneAt = null;
+        const skipped = cleanSkip(date, events[i].skip);
+        if (skipped.length) events[i].skip = skipped; else delete events[i].skip;
+      }
+      await writeEvents(events);
+      return { before, after: events[i] };
+    });
+  }
+
+  // 반복 일정에서 이 날만 지우기(skip에 더함) / 되돌리기(skip에서 뺌)
+  function skipOccurrence(id, day, back = false) {
+    return serial(async () => {
+      const events = await readEvents();
+      const i = events.findIndex((e) => e.id === id);
+      if (i < 0) throw new Error('일정을 찾을 수 없습니다.');
+      if (!events[i].repeat) throw new Error('반복 일정이 아닙니다.');
+      assertDate(day);
+      const before = events[i];
+      const skipped = cleanSkip(before.date, back ? (before.skip ?? []).filter((k) => k !== day) : [...(before.skip ?? []), day]);
+      events[i] = { ...before };
+      if (skipped.length) events[i].skip = skipped; else delete events[i].skip;
       await writeEvents(events);
       return { before, after: events[i] };
     });
@@ -954,51 +1008,99 @@ function createStore(rootDir) {
       const target = events.find((e) => e.id === id);
       if (!target) throw new Error('일정을 찾을 수 없습니다.');
       await writeEvents(events.filter((e) => e.id !== id));
+      // 문서에서 가져온 일정을 지우면, 같은 문서를 다시 넣어도 되살리지 않게 적어 둔다.
+      if (target.source && target.importKey) await setDismissed(target.source, (keys) => [...keys, target.importKey]);
       return target;
     });
   }
 
   // 문서에서 가져온 일정 묶음(source, 예: '학사일정 2027')을 통째로 바꾼다. 같은 문서를 고쳐 다시 넣어도 두 번 들어가지 않는다.
   const MAX_IMPORT = 3000;
-  function replaceEventsFrom(source, list) {
+  // 가져온 일정 하나를 알아보는 표: 가져올 때의 날짜·시간·제목(나중에 고쳐도 이 표는 그대로 둔다)
+  const importKey = (e) => `${e.date}|${e.time ?? ''}|${e.title}`;
+  // 가져온 일정 가운데 사용자가 지운 것(묶음별 importKey 목록). 같은 문서를 다시 넣어도 되살리지 않으려고 적어 둔다.
+  const IMPORTS_FILE = '가져온 일정.json';
+  async function readImports() {
+    try {
+      const data = JSON.parse(await fs.readFile(path.join(root, DATA_DIR, IMPORTS_FILE), 'utf8'));
+      const dismissed = {};
+      for (const [src, keys] of Object.entries(data?.dismissed ?? {})) if (Array.isArray(keys)) dismissed[src] = keys.filter((k) => typeof k === 'string').slice(-MAX_IMPORT);
+      return { dismissed };
+    } catch {
+      return { dismissed: {} };
+    }
+  }
+  async function writeImports(data) {
+    await writeAtomic(path.join(root, DATA_DIR, IMPORTS_FILE), JSON.stringify({ version: 1, ...data }, null, 2));
+  }
+  async function setDismissed(src, change) {
+    const data = await readImports();
+    const next = [...new Set(change(data.dismissed[src] ?? []))].slice(-MAX_IMPORT);
+    if (next.length) data.dismissed[src] = next; else delete data.dismissed[src];
+    await writeImports(data);
+  }
+  const edited = (e) => Boolean(e.updatedAt); // 날짜·시간·제목·알림을 담벼락에서 고친 것
+
+  // 문서에서 가져온 일정 묶음(source, 예: '학사일정 2027')을 새것으로 바꾼다. 같은 문서를 고쳐 다시 넣어도 두 번 들어가지 않는다.
+  // keepEdits(기본): 담벼락에서 직접 고친 일정은 그대로 두고(그 일정의 원래 줄은 새로 넣지 않음), 직접 지운 일정은 다시 넣지 않는다.
+  // keepEdits = false: 고친 것·지운 것까지 모두 문서대로 새로 넣는다.
+  function replaceEventsFrom(source, list, { keepEdits = true } = {}) {
     return serial(async () => {
       const src = cleanTitle(source);
       if (!src) throw new Error('가져온 곳 이름이 없습니다.');
       if (!Array.isArray(list)) throw new Error('일정 목록이 올바르지 않습니다.');
       if (list.length > MAX_IMPORT) throw new Error(`한 번에 ${MAX_IMPORT}개까지 넣을 수 있습니다.`);
       const at = new Date().toISOString();
-      const made = list.map((e) => {
+      const items = list.map((e) => {
         assertDate(e?.date);
         const title = cleanTitle(e.title);
         if (!title) throw new Error('제목이 없는 일정이 있습니다.');
-        return { id: crypto.randomUUID(), date: e.date, time: typeof e.time === 'string' && TIME_RE.test(e.time) ? e.time : null, title, noteId: null, remind: null, todo: false, doneAt: null, createdAt: at, source: src };
+        return { date: e.date, time: typeof e.time === 'string' && TIME_RE.test(e.time) ? e.time : null, title };
       });
       const events = await readEvents();
-      const before = events.filter((e) => e.source === src);
-      await writeEvents([...events.filter((e) => e.source !== src), ...made]);
-      return { before, after: made };
+      const mine = events.filter((e) => e.source === src);
+      const imports = await readImports();
+      const dismissedBefore = imports.dismissed[src] ?? [];
+      const kept = keepEdits ? mine.filter(edited) : [];
+      const skip = new Set(keepEdits ? [...kept.map((e) => e.importKey).filter(Boolean), ...dismissedBefore] : []);
+      const made = items.filter((e) => !skip.has(importKey(e))).map((e) => ({ id: crypto.randomUUID(), ...e, noteId: null, remind: null, todo: false, doneAt: null, createdAt: at, source: src, importKey: importKey(e) }));
+      const before = mine.filter((e) => !kept.includes(e));
+      await writeEvents([...events.filter((e) => e.source !== src), ...kept, ...made]);
+      if (!keepEdits && dismissedBefore.length) await setDismissed(src, () => []);
+      return { before, after: made, kept: kept.length, skipped: items.length - made.length, dismissedBefore };
     });
   }
 
-  // replaceEventsFrom 되돌리기: 넣은 것을 빼고 전에 있던 것을 그대로(같은 id로) 돌려놓는다.
-  function undoReplaceEvents(addedIds, before) {
+  // replaceEventsFrom 되돌리기: 넣은 것을 빼고 전에 있던 것을 그대로(같은 id로) 돌려놓는다. 지운 것 목록도 그때대로.
+  function undoReplaceEvents(addedIds, before, { source, dismissed } = {}) {
     return serial(async () => {
       const added = new Set(addedIds);
       const events = (await readEvents()).filter((e) => !added.has(e.id));
       const have = new Set(events.map((e) => e.id));
       await writeEvents([...events, ...before.filter((e) => e && isDate(e.date) && !have.has(e.id))]);
+      if (source && Array.isArray(dismissed)) await setDismissed(source, () => dismissed);
       return { removed: added.size, restored: before.length };
     });
   }
 
-  function countEventsFrom(source) {
-    return serial(async () => (await readEvents()).filter((e) => e.source === source).length);
+  // 미리 보기용: 이 묶음에 들어 있는 일정, 그 가운데 직접 고친 것, 직접 지운 것의 수
+  function importStatus(source) {
+    return serial(async () => {
+      const mine = (await readEvents()).filter((e) => e.source === source);
+      const dismissed = (await readImports()).dismissed[source] ?? [];
+      const editedKeys = mine.filter(edited).map((e) => e.importKey).filter(Boolean);
+      // heldKeys: 다시 넣을 때 '그대로 두기'면 넣지 않을 줄(직접 고친 일정의 원래 줄, 지운 일정)
+      return { total: mine.length, edited: mine.filter(edited).length, dismissed: dismissed.length, heldKeys: [...new Set([...editedKeys, ...dismissed])] };
+    });
   }
+  const countEventsFrom = async (source) => (await importStatus(source)).total;
 
   return {
     replaceEventsFrom,
     undoReplaceEvents,
+    skipOccurrence,
     countEventsFrom,
+    importStatus,
     root,
     depts,
     dismissFound,

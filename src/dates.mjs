@@ -58,9 +58,14 @@ export function compareEvents(a, b) {
 }
 
 // 오늘부터 정해진 날수 안의 일정. 오늘 일정은 시간이 지나면 빠진다.
+// events는 반복을 펼친 것(recur.mjs의 expandEvents). 여러 날 일정이 이미 시작해 오늘도 이어지면 '진행 중'(ongoing)으로 넣는다.
 export function upcoming(events, todayKey, nowTime, withinDays = 30) {
   return events
-    .map((e) => ({ ...e, days: daysBetween(todayKey, e.date) }))
-    .filter((e) => !e.doneAt && ((e.days >= 0 && e.days <= withinDays && !(e.days === 0 && e.time && e.time < nowTime && !e.todo)) || (e.todo && e.days < 0 && e.days >= -60)))
+    .map((e) => {
+      const days = daysBetween(todayKey, e.date);
+      const ongoing = days < 0 && Boolean(e.until) && e.until >= todayKey;
+      return { ...e, days: ongoing ? 0 : days, ongoing };
+    })
+    .filter((e) => !e.doneAt && (e.ongoing || (e.days >= 0 && e.days <= withinDays && !(e.days === 0 && e.time && e.time < nowTime && !e.todo && !e.until)) || (e.todo && e.days < 0 && e.days >= -60)))
     .sort(compareEvents);
 }

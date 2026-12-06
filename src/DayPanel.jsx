@@ -5,10 +5,12 @@ import EventForm from './EventForm.jsx';
 import { SenderChooser } from './NoteExtras.jsx';
 import { remindNote } from './remind.mjs';
 import { appKey } from './keys.mjs';
+import { expandEvents, covers, repeatNote, spanNote } from './recur.mjs';
+import { holidaysOf } from './holidays.mjs';
 
 const isField = (el) => Boolean(el?.closest?.('input, textarea, select, [contenteditable="true"]'));
 
-export default function DayPanel({ date, focusId, mode, setMode, draft, setDraft, notes, events, reminders, today, onDone, onClose, onOpenNote, onSaveText, onDropText, senders, onSetSender, onForgetSender, onArchiveNote, onPasteClipboard, onAddEvent, onUpdateEvent, onRemoveEvent, extEvents = [] }) {
+export default function DayPanel({ date, focusId, mode, setMode, draft, setDraft, notes, events, reminders, today, onDone, onClose, onOpenNote, onSaveText, onDropText, senders, onSetSender, onForgetSender, onArchiveNote, onPasteClipboard, onAddEvent, onUpdateEvent, onRemoveEvent, onSkipDay, extEvents = [] }) {
   const list = useRef(null);
   const [over, setOver] = useState(false); // 다른 프로그램의 글을 끌고 와 올려 둠
   const [asking, setAsking] = useState(null); // 보낸 사람을 고르는 글. 없으면 방금 저장한(가리킨) 글
@@ -30,7 +32,9 @@ export default function DayPanel({ date, focusId, mode, setMode, draft, setDraft
       onDropText(date, droppedText(e.dataTransfer));
     },
   };
-  const dayEvents = events.filter((e) => e.date === date).sort(compareEvents);
+  // 반복 일정은 이 날 것만 펼치고, 여러 날 일정은 이 날이 기간 안이면 보인다.
+  const dayEvents = expandEvents(events, date, date).filter((e) => covers(e, date)).sort(compareEvents);
+  const holiday = holidaysOf(Number(date.slice(0, 4))).get(date);
   const dayNotes = notes.filter((n) => n.date === date);
   const dayExt = extEvents.filter((e) => e.date === date);
 
@@ -51,7 +55,7 @@ export default function DayPanel({ date, focusId, mode, setMode, draft, setDraft
   return (
     <div className={over ? 'side-body text-over' : 'side-body'} {...textDrop}>
       <header className="side-head">
-        <h2>{dayLabel(date)}</h2>
+        <h2>{dayLabel(date)}{holiday && <span className="holiday-name"> {holiday.join('·')}</span>}</h2>
         <button type="button" onClick={onClose} title="닫기 (Esc)">닫기</button>
       </header>
 
@@ -84,7 +88,7 @@ export default function DayPanel({ date, focusId, mode, setMode, draft, setDraft
 
         {dayEvents.map((e) => (mode?.edit === e.id ? (
           <EventForm
-            key={e.id}
+            key={`${e.id}|${e.date}`}
             event={e}
             reminders={reminders}
             onCancel={() => setMode(null)}
@@ -95,16 +99,22 @@ export default function DayPanel({ date, focusId, mode, setMode, draft, setDraft
             }}
           />
         ) : (
-          <article key={e.id} data-id={e.id} data-kind="event" className={`card row ${focusId === e.id ? 'focus' : ''} ${e.doneAt ? 'done' : ''}`}>
-            <h3 title={`${e.title}\n끌어서 달력의 다른 날짜로 옮길 수 있습니다`} {...dragSource({ kind: 'event', id: e.id, date })}>{e.todo && (e.doneAt ? '☑ ' : '☐ ')}{e.time && <b className="time">{e.time}</b>} {e.title}</h3>
+          <article key={`${e.id}|${e.date}`} data-id={e.id} data-kind="event" className={`card row ${focusId === e.id ? 'focus' : ''} ${e.doneAt ? 'done' : ''}`}>
+            <h3 title={`${e.title}\n끌어서 달력의 다른 날짜로 옮길 수 있습니다`} {...dragSource({ kind: 'event', id: e.id, date })}>{e.todo && (e.doneAt ? '☑ ' : '☐ ')}{e.series && '↻ '}{e.time && <b className="time">{e.time}</b>} {e.title}</h3>
             <div className="actions">
               <span className={e.todo ? 'chip todo' : 'chip event'}>{e.todo ? '할 일' : '일정'}</span>
               {e.todo && !e.doneAt && e.date < today && <span className="chip late">기한 지남</span>}
               {e.todo && <button type="button" className={e.doneAt ? 'link muted' : 'link'} onClick={() => onDone(e, !e.doneAt)}>{e.doneAt ? '다시 할 일로' : '끝냄 ✓'}</button>}
+              {(repeatNote(e) || spanNote(e)) && <span className="quiet">{[spanNote(e), repeatNote(e)].filter(Boolean).join(' · ')}</span>}
               {remindNote(e) && <span className="quiet">{remindNote(e)}</span>}
               {e.noteId && <button type="button" className="link" onClick={() => onOpenNote(e.noteId)}>원문 보기</button>}
               <button type="button" className="link" title="제목·날짜·시간·알림 고치기" onClick={() => setMode({ edit: e.id })}>고치기</button>
-              <button type="button" className="link muted" onClick={() => onRemoveEvent(e.id)}>일정 지우기</button>
+              {e.series ? (
+                <>
+                  <button type="button" className="link muted" title="반복은 그대로 두고 이 날만 뺍니다" onClick={() => onSkipDay(e, e.date)}>이 날만 지우기</button>
+                  <button type="button" className="link muted" onClick={() => onRemoveEvent(e.id)}>반복 전체 지우기</button>
+                </>
+              ) : <button type="button" className="link muted" onClick={() => onRemoveEvent(e.id)}>일정 지우기</button>}
             </div>
           </article>
         )))}

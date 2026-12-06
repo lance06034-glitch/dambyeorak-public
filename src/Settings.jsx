@@ -362,7 +362,7 @@ function KeysPage({ state, onShortcut, onPauseShortcuts, onAppKey, onResetAppKey
   );
 }
 
-export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onPinned, onAutoStart, onTrimMemory, onQuickPaste, onQuickMemo, onSnippetKey, onReminders, onTestReminder, onShortcut, onPauseShortcuts, onAppKey, onResetAppKeys, phrase, backup, messenger, focus, onLayout, onNextDisplay, onZoom, onResetPanes, onSetAiKey, onClearAiKey, onOpenAiKeyPage, calendar }) {
+export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onPinned, onAutoStart, onTrimMemory, onQuickPaste, onQuickMemo, onSnippetKey, onReminders, onTestReminder, onShortcut, onPauseShortcuts, onAppKey, onResetAppKeys, phrase, backup, messenger, focus, onLayout, onNextDisplay, onZoom, onResetPanes, onSetAiKey, onClearAiKey, onOpenAiKeyPage, calendar, about }) {
   const ref = useRef(null);
   const page = useRef(null);
   const tabRefs = useRef({});
@@ -490,6 +490,20 @@ export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onP
                   <p className="quiet">2분쯤 쓰지 않으면 작업 관리자의 담벼락 메모리가 3분의 1쯤으로 줄어듭니다.</p>
                 </>
               ))}
+              {item('about', '담벼락 정보', `버전 ${state.version}${state.update ? ` · 새 버전 ${state.update.version} 있음` : ''}`, (
+                <>
+                  <p>지금 쓰는 버전: <b>{state.version}</b>{state.update && <> · 새 버전 <b>{state.update.version}</b>이 나왔습니다.</>}</p>
+                  <label className="check">
+                    <input type="checkbox" checked={state.updateCheck} onChange={(e) => about?.setCheck(e.target.checked)} />
+                    새 버전이 나오면 알려 주기(하루에 한 번 깃허브의 공개 저장소를 확인)
+                  </label>
+                  <div className="actions">
+                    <button type="button" onClick={() => about?.checkNow()}>지금 확인</button>
+                    <button type="button" className="link" onClick={() => about?.open()}>받는 곳 열기</button>
+                  </div>
+                  <p className="quiet">새 버전은 zip을 받아 담벼락 폴더를 새것으로 바꾸면 됩니다. 기록(문서\담벼락기록)과 설정은 그대로 남습니다.</p>
+                </>
+              ), state.update ? 'bad' : '')}
             </>
           )}
 
@@ -583,7 +597,7 @@ export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onP
                   <p className="quiet">바꿔도 이전 폴더의 기록은 그대로 남습니다.</p>
                 </>
               ))}
-              {item('backup', '자동 백업', state.backup?.error ? '백업에 문제가 있습니다' : state.backup?.on ? `켜짐${lastBackup ? ` · 마지막 ${lastBackup}` : ''}` : '꺼짐', (
+              {item('backup', '자동 백업', state.backup?.error ? '백업에 문제가 있습니다' : state.backup?.on ? `켜짐${lastBackup ? ` · 마지막 ${lastBackup}` : ''}${state.backup?.sameDisk ? ' · 기록과 같은 디스크' : ''}` : '꺼짐', (
                 <BackupSettings value={state.backup} {...backup} />
               ), state.backup?.error ? 'bad' : '')}
             </>

@@ -20,7 +20,7 @@ function createSettings(file, defaults) {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (saved && typeof saved === 'object') {
       if (typeof saved.root === 'string' && path.isAbsolute(saved.root)) data.root = saved.root;
-      for (const key of ['pinned', 'maximized', 'drawer', 'floating', 'quickPaste', 'quickMemo', 'snippetKey', 'phraseOn', 'trimMemory']) if (typeof saved[key] === 'boolean') data[key] = saved[key];
+      for (const key of ['pinned', 'maximized', 'drawer', 'floating', 'quickPaste', 'quickMemo', 'snippetKey', 'phraseOn', 'trimMemory', 'backupDiskOk', 'updateCheck']) if (typeof saved[key] === 'boolean') data[key] = saved[key];
       if (isRect(saved.floatBounds)) data.floatBounds = saved.floatBounds;
       if (saved.keys && typeof saved.keys === 'object') {
         data.keys = {};
@@ -33,6 +33,7 @@ function createSettings(file, defaults) {
         for (const [n, id] of Object.entries(saved.phraseKeys)) if (/^[0-9]$/.test(n) && typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) data.phraseKeys[n] = id;
       }
       if (PHRASE_MODS.includes(saved.phraseMod)) data.phraseMod = saved.phraseMod;
+      if (typeof saved.updateSkip === 'string' && /^\d+\.\d+\.\d+$/.test(saved.updateSkip)) data.updateSkip = saved.updateSkip; // '이 버전 건너뛰기'
       if (['굴림체', '굴림', '바탕체', '돋움체', '맑은 고딕', '함초롬바탕', 'none'].includes(saved.pasteFont)) data.pasteFont = saved.pasteFont; // src/snippet-fill.mjs의 PASTE_FONTS
       if (saved.appKeys && typeof saved.appKeys === 'object') {
         data.appKeys = {};

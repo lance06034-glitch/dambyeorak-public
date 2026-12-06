@@ -769,3 +769,24 @@ td.num .cell-editor.editing { text-align: right; }
 .slide-src input { width: auto; flex: none; margin: 0; }
 .file-slides { flex-basis: 100%; padding: 4px 0 6px; }
 .files li:has(.file-slides) .file-tools { bottom: auto; top: 8px; }
+.keep-edits { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0 6px; font-size: 13px; color: var(--ink); }
+.keep-edits input { width: auto; flex: none; margin-top: 3px; }
+.alerts .missed b { color: var(--bad-ink); }
+/* 꼭 고칠 문제는 아니지만 알려 둘 것(백업이 같은 디스크 등) */
+.problem.soft { background: var(--soon-bg); color: var(--soon-ink); flex-wrap: wrap; }
+.problem.soft span { flex-basis: 320px; }
+
+/* 달력: 공휴일(빨간 날짜와 이름), 여러 날 일정(이어지는 막대), 반복 일정(↻) */
+.day-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.holiday-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--sun); }
+.cell.holiday .day { color: var(--sun); }
+.cell.holiday.today .day { color: var(--on-accent); }
+/* 칸 안쪽 여백(4px)만큼 양옆으로 늘려 옆 칸과 이어 보이게 한다 */
+.chip.span { border-radius: 0; margin-left: -4px; width: calc(100% + 8px); padding-left: 10px; }
+.chip.span-start { border-radius: 6px 0 0 6px; margin-left: 0; width: calc(100% + 4px); padding-left: 6px; }
+.chip.span-end { border-radius: 0 6px 6px 0; width: calc(100% + 4px); }
+/* 달력 머리줄의 인쇄·내보내기 */
+.export-wrap { position: relative; }
+.export-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: grid; gap: 2px; padding: 6px; min-width: 220px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15); }
+.export-menu button { text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 6px; }
+.export-menu button:hover { background: var(--hover); }

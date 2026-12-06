@@ -48,13 +48,27 @@ function buildIcs(events, { now = new Date(), name = '담벼락' } = {}) {
     const day = parseDay(e.date);
     const title = `${e.todo ? (e.doneAt ? '[끝냄] ' : '[할 일] ') : ''}${e.title ?? ''}`;
     lines.push('BEGIN:VEVENT', `UID:${e.id}@dambyeorak`, `DTSTAMP:${utcStamp(now)}`);
-    if (/^\d{2}:\d{2}$/.test(e.time ?? '')) {
-      const [h, mi] = e.time.split(':').map(Number);
+    // 여러 날 일정은 끝나는 날(until)까지, 반복 일정은 RRULE(이 날만 지운 것은 EXDATE)로
+    const last = /^\d{4}-\d{2}-\d{2}$/.test(e.until ?? '') && e.until > e.date ? parseDay(e.until) : day;
+    const timed = /^\d{2}:\d{2}$/.test(e.time ?? '');
+    const [h, mi] = timed ? e.time.split(':').map(Number) : [0, 0];
+    if (timed) {
       const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, mi);
-      const end = new Date(start.getTime() + 60 * 60000);
+      const end = new Date(last.getFullYear(), last.getMonth(), last.getDate(), h, mi + 60);
       lines.push(`DTSTART;TZID=Asia/Seoul:${localStamp(start)}`, `DTEND;TZID=Asia/Seoul:${localStamp(end)}`);
     } else {
-      lines.push(`DTSTART;VALUE=DATE:${dateStamp(day)}`, `DTEND;VALUE=DATE:${dateStamp(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1))}`);
+      lines.push(`DTSTART;VALUE=DATE:${dateStamp(day)}`, `DTEND;VALUE=DATE:${dateStamp(new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1))}`);
+    }
+    const rule = { daily: 'FREQ=DAILY', weekdays: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly: 'FREQ=WEEKLY', biweekly: 'FREQ=WEEKLY;INTERVAL=2', monthly: 'FREQ=MONTHLY', yearly: 'FREQ=YEARLY' }[e.repeat?.freq];
+    if (rule) {
+      let until = '';
+      if (/^\d{4}-\d{2}-\d{2}$/.test(e.repeat.until ?? '')) {
+        const u = parseDay(e.repeat.until);
+        until = timed ? `;UNTIL=${utcStamp(new Date(u.getFullYear(), u.getMonth(), u.getDate(), 23, 59, 59))}` : `;UNTIL=${dateStamp(u)}`;
+      }
+      lines.push(`RRULE:${rule}${until}`);
+      const skips = (e.skip ?? []).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)).map(parseDay);
+      if (skips.length) lines.push(timed ? `EXDATE;TZID=Asia/Seoul:${skips.map((s) => localStamp(new Date(s.getFullYear(), s.getMonth(), s.getDate(), h, mi))).join(',')}` : `EXDATE;VALUE=DATE:${skips.map(dateStamp).join(',')}`);
     }
     lines.push(`SUMMARY:${escText(title)}`, `DESCRIPTION:${escText('담벼락에서 내보낸 일정')}`);
     if (e.time && Number.isInteger(e.remind) && e.remind >= 0) lines.push('BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${escText(title)}`, `TRIGGER:-PT${e.remind}M`, 'END:VALARM');

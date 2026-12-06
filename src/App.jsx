@@ -15,6 +15,7 @@ import { compareEvents, dayLabel, fromKey, fullDayLabel, monthGrid, shiftMonth, 
 import { dragged, leaving, outsideText } from './drag.mjs';
 import { arrangeLinks, linkActions } from './links.mjs';
 import { openAlerts } from './remind.mjs';
+import { expandEvents, addDays as shiftDay, daysFrom } from './recur.mjs';
 import { useRemembered } from './remember.mjs';
 import { actionFor } from './shortcuts.mjs';
 import { appKey, buildAppKeymap, keyText, setAppKeys } from './keys.mjs';
@@ -82,6 +83,8 @@ export default function App() {
   const [dialog, setDialog] = useState(null); // null | 'settings'
   const [part, setPart] = useState(null); // 설정을 열 때 먼저 보여 줄 부분
   const [backupNoted, setBackupNoted] = useState(false); // 백업 실패 알림을 닫았는지
+  const [diskNoted, setDiskNoted] = useState(false); // '백업이 같은 디스크' 안내를 이번에만 닫았는지
+  const [updateNoted, setUpdateNoted] = useState(false); // 새 버전 안내를 이번에만 닫았는지
   const [pane, setPane] = useState(null); // 왼쪽 구역: null(담벼락·날짜) | 'files' | 'search' | 'archive'
   const [query, setQuery] = useState('');
   const lastFound = useRef(null); // 찾기 결과에서 마지막으로 연 것
@@ -454,7 +457,10 @@ export default function App() {
     if (item.kind === 'event') {
       const e = events.find((x) => x.id === item.id);
       if (!e) return;
-      const res = await call('updateEvent', e.id, { ...e, date });
+      if (e.repeat) { say('반복 일정은 끌어서 옮기지 않습니다. ‘고치기’에서 시작 날짜나 반복을 바꿔 주세요.', { tone: 'bad' }); return; }
+      // 여러 날 일정은 끌어 온 칸과 놓은 칸의 차이만큼 시작·끝을 함께 옮긴다.
+      const by = daysFrom(item.date ?? e.date, date);
+      const res = await call('updateEvent', e.id, { ...e, date: shiftDay(e.date, by), ...(e.until ? { until: shiftDay(e.until, by) } : {}) });
       if (!res) return;
       await reload();
       const { before } = res.value;
@@ -462,7 +468,7 @@ export default function App() {
         action: {
           label: '되돌리기',
           run: async () => {
-            if (await call('updateEvent', e.id, { ...before, remind: before.remind ?? null })) {
+            if (await call('updateEvent', e.id, { ...before, remind: before.remind ?? null, until: before.until ?? null })) {
               revealDate(before.date);
               await reload();
               say('되돌렸습니다.');
@@ -522,6 +528,23 @@ export default function App() {
   async function openAttached(box, f) {
     const res = await call('openFile', box, f.id);
     if (res?.value.shown) say('실행 파일은 바로 열지 않고 있는 곳을 보여 줍니다.');
+  }
+
+  // 보고 있는 달을 인쇄용 PDF나 엑셀로 내보낸다.
+  async function exportMonth(kind) {
+    const res = await call('exportMonth', view.year, view.month, kind);
+    if (!res) return;
+    say(`‘${res.value.name}’을 만들었습니다${res.value.opened ? '(열림)' : ''}.${kind === 'pdf' ? ' 열린 창에서 Ctrl + P로 인쇄하세요.' : ''}`, { action: { label: '폴더 열기', run: () => call('openExportFolder') } });
+  }
+
+  // 반복 일정에서 이 날만 빼기(되돌리기 됨)
+  async function skipDay(e, day) {
+    const res = await call('skipOccurrence', e.id, day);
+    if (!res) return;
+    await reload();
+    say(`${dayLabel(day)}의 ‘${e.title}’만 지웠습니다. 다른 날 반복은 그대로입니다.`, {
+      action: { label: '되돌리기', run: async () => { if (await call('skipOccurrence', e.id, day, true)) { await reload(); say('되돌렸습니다.'); } } },
+    });
   }
 
   async function removeEvent(id) {
@@ -661,7 +684,9 @@ export default function App() {
 
   const shownPane = note || old ? null : pane; // 지금 눈에 보이는 것
   const drawerOpen = Boolean(settings?.drawer) && !settings?.floating; // 담벼락 안에 즐겨찾기 칸이 펼쳐져 있는지
-  const alerts = openAlerts(settings?.alerts, events);
+  // 반복·여러 날 일정을 오늘 앞뒤로 펼친 것(알림 줄, 임박 일정)
+  const nearEvents = useMemo(() => expandEvents(events, shiftDay(now.today, -60), shiftDay(now.today, 31)), [events, now.today]);
+  const alerts = openAlerts(settings?.alerts, nearEvents);
   const backup = settings?.backup;
 
   function openSettings(name = null) {
@@ -960,6 +985,24 @@ export default function App() {
         </div>
       )}
 
+      {backup?.on && backup.sameDisk && !backup.diskOk && !backup.overdue && !diskNoted && (
+        <div className="problem soft" role="status">
+          <span>백업이 기록과 같은 디스크({backup.drive})에 있어, 디스크가 고장 나거나 PC를 바꾸면 함께 잃을 수 있습니다. USB나 원드라이브 폴더로 바꾸면 더 안전합니다.</span>
+          <button type="button" onClick={async () => { const res = await change('chooseBackupDir'); if (res && !res.value.backup.sameDisk) say('백업할 곳을 바꿨습니다. 오늘 안에 새 곳으로 백업합니다.'); }}>백업할 곳 바꾸기</button>
+          <button type="button" onClick={async () => { if (await change('setBackupDiskOk', true)) say('알겠습니다. 이 안내는 다시 띄우지 않습니다. 설정 › 저장·백업에서 언제든 바꿀 수 있습니다.'); }}>이대로 두기</button>
+          <button type="button" className="link" onClick={() => setDiskNoted(true)}>나중에</button>
+        </div>
+      )}
+
+      {settings?.update && !updateNoted && (
+        <div className="problem soft" role="status">
+          <span>담벼락 새 버전 {settings.update.version}이 나왔습니다(지금 {settings.version}). 받는 곳에서 zip을 받아 담벼락 폴더를 새것으로 바꾸면 됩니다. 기록과 설정은 그대로 남습니다.</span>
+          <button type="button" onClick={() => call('openUpdatePage')}>받는 곳 열기</button>
+          <button type="button" onClick={() => change('skipUpdate', settings.update.version)}>이 버전 건너뛰기</button>
+          <button type="button" className="link" onClick={() => setUpdateNoted(true)}>나중에</button>
+        </div>
+      )}
+
       {alerts.length > 0 && (
         <Alerts
           list={alerts}
@@ -967,6 +1010,7 @@ export default function App() {
           nowTime={now.time}
           onOpen={(e) => { if (showDate(e.date, e.id)) change('dismissAlert', e.id); }}
           onDismiss={(id) => change('dismissAlert', id)}
+          onSnooze={async (e) => { if (await change('snoozeAlert', e.id, e.date, e.time, 10)) say(`‘${e.title}’ 알림을 10분 뒤에 다시 띄웁니다.`); }}
         />
       )}
 
@@ -1149,6 +1193,7 @@ export default function App() {
               onAddEvent={addEvent}
               onUpdateEvent={updateEvent}
               onRemoveEvent={removeEvent}
+              onSkipDay={skipDay}
             />
           ) : (
             <SummaryList view={view} today={now.today} notes={notes} hasTerms={terms.length > 0} onSelect={showDate} onArchive={archiveNotes} onOpenArchive={() => openPane('archive')} onOpenDepts={() => openPane('depts')} hasAiKey={Boolean(settings?.ai.hasKey)} onMakeSlides={makeSlides} />
@@ -1182,6 +1227,7 @@ export default function App() {
             onToday={() => setView(monthOf(now.today))}
             onMoveItem={moveItem}
             onDropText={dropText}
+            onExport={exportMonth}
             extEvents={extEvents}
           />
           <Splitter
@@ -1195,7 +1241,7 @@ export default function App() {
             onReset={() => setPanes((p) => ({ ...p, upcoming: null }))}
             fromPointer={(e) => stageRef.current.getBoundingClientRect().bottom - e.clientY - 6}
           />
-          <Upcoming events={events} today={now.today} nowTime={now.time} height={panes.upcoming} onSelect={showDate} onDone={setDone} />
+          <Upcoming events={nearEvents} today={now.today} nowTime={now.time} height={panes.upcoming} onSelect={showDate} onDone={setDone} />
         </div>
       </main>
       </div>
@@ -1331,6 +1377,16 @@ export default function App() {
           onNextDisplay={actions.nextDisplay}
           onZoom={(step) => change('changeZoom', step)}
           onResetPanes={() => setPanes(PANES)}
+          about={{
+            setCheck: (value) => change('setUpdateCheck', value),
+            checkNow: async () => {
+              const r = await call('checkUpdateNow');
+              if (!r) return;
+              setSettings(r.value.state);
+              say(r.value.found ? `새 버전 ${r.value.found.version}이 있습니다. ‘받는 곳 열기’에서 받으세요.` : '지금 쓰는 것이 최신 버전입니다(인터넷이 막혀 있으면 확인하지 못할 수 있습니다).');
+            },
+            open: () => call('openUpdatePage'),
+          }}
         /></Suspense>
       )}
     </div>

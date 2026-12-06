@@ -1,6 +1,7 @@
 import { upcoming, ddayLabel, dayLabel } from './dates.mjs';
 import { dragSource } from './drag.mjs';
 
+// events는 반복을 펼친 것. 여러 날 일정은 끝나는 날을 함께, 이미 시작했으면 '진행 중'
 export default function Upcoming({ events, today, nowTime, height, onSelect, onDone }) {
   const list = upcoming(events, today, nowTime);
   return (
@@ -11,11 +12,11 @@ export default function Upcoming({ events, today, nowTime, height, onSelect, onD
       ) : (
         <ul>
           {list.map((e) => (
-            <li key={e.id} className={e.todo ? 'todo' : undefined}>
-              <button type="button" {...dragSource({ kind: 'event', id: e.id, date: e.date })} onClick={() => onSelect(e.date, e.id)}>
-                <span className={`dday ${e.days < 0 ? 'late' : e.days === 0 ? 'now' : e.days <= 3 ? 'soon' : ''}`}>{ddayLabel(e.days)}</span>
-                <span className="what">{e.todo ? '☐ ' : ''}{e.title}</span>
-                <span className="when">{dayLabel(e.date)}{e.time ? ` ${e.time}` : ''}</span>
+            <li key={`${e.id}|${e.date}`} className={e.todo ? 'todo' : undefined}>
+              <button type="button" {...dragSource({ kind: 'event', id: e.id, date: e.date })} onClick={() => onSelect(e.ongoing ? today : e.date, e.id)}>
+                <span className={`dday ${e.ongoing ? 'now' : e.days < 0 ? 'late' : e.days === 0 ? 'now' : e.days <= 3 ? 'soon' : ''}`}>{e.ongoing ? '진행 중' : ddayLabel(e.days)}</span>
+                <span className="what">{e.todo ? '☐ ' : ''}{e.series ? '↻ ' : ''}{e.title}</span>
+                <span className="when">{dayLabel(e.date)}{e.until ? ` ~ ${dayLabel(e.until)}` : ''}{e.time ? ` ${e.time}` : ''}</span>
               </button>
               {e.todo && <button type="button" className="small done-btn" title="끝냄으로 표시" aria-label={`${e.title} 끝냄`} onClick={() => onDone(e, true)}>✓</button>}
             </li>

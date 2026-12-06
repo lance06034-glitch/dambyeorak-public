@@ -28,6 +28,7 @@ const { matchAttachments } = require('./attach.cjs');
 const { parseRoster } = require('./depts.cjs');
 const { summarizeText, checkKey } = require('./ai.cjs');
 const { createTrimmer } = require('./mem-trim.cjs');
+const { expandEvents, addDays } = require('../src/recur.mjs');
 // 가끔 쓰는 기능(발표 자료·엑셀 양식·학사일정·당번·문서 읽기)의 모듈은 처음 쓸 때 불러온다. 시작이 빨라지고 메모리를 덜 쓴다.
 const lazy = (load) => { let mod = null; return () => (mod ??= load()); };
 const slidesLib = lazy(() => require('./slides.cjs'));
@@ -35,6 +36,7 @@ const xlsxLib = lazy(() => require('./xlsx.cjs'));
 const schoolLib = lazy(() => require('../src/school-year.mjs'));
 const dutyLib = lazy(() => require('../src/duty.mjs'));
 const docLib = lazy(() => require('./doc-text.cjs'));
+const monthLib = lazy(() => require('../src/month-export.mjs'));
 const plainDeck = (...a) => slidesLib().plainDeck(...a);
 const aiDeck = (...a) => slidesLib().aiDeck(...a);
 const deckHtml = (...a) => slidesLib().deckHtml(...a);
@@ -146,6 +148,9 @@ function start() {
     quickMemo: true, // 빠른 메모 창 키(처음은 Ctrl + Alt + N) 켜기
     snippetKey: true, // 문구 상자 키(처음은 Ctrl + Alt + M) 켜기
     trimMemory: true, // 한동안 쓰지 않으면 메모리를 윈도우에 돌려주기
+    backupDiskOk: false, // 백업이 기록과 같은 디스크여도 괜찮다고 했는지(위쪽 안내를 다시 띄우지 않음)
+    updateCheck: true, // 새 버전이 나오면 알려 주기
+    updateSkip: '', // '이 버전 건너뛰기'를 누른 버전
     keys: {}, // 바꾼 단축키 { 기능: 'Control+Alt+K' }
     appKeys: {}, // 바꾼 담벼락 안 단축키 { 기능: 'Control+K' }
     phraseOn: true, // 문구 숫자 키
@@ -263,7 +268,13 @@ async function readSchoolForm(file) {
   }
   const parsed = parseSchoolYear(readXlsx(buf), { fileName: path.basename(file) });
   if (!parsed.months.length || !parsed.year) throw new Error('학사일정 양식을 찾지 못했습니다. 담벼락에서 만든 양식에 적어 주세요.');
-  return { name: path.basename(file), year: parsed.year, months: parsed.months.length, events: parsed.events, replacing: await store.countEventsFrom(schoolSource(parsed.year)) };
+  return { name: path.basename(file), year: parsed.year, months: parsed.months.length, events: parsed.events, ...(await importInfo(schoolSource(parsed.year))) };
+}
+
+// 가져온 일정 묶음의 지금 상태(미리 보기에서 '전에 넣은 n건, 직접 고친 n건, 지운 n건')
+async function importInfo(source) {
+  const st = await store.importStatus(source);
+  return { replacing: st.total, edited: st.edited, dismissed: st.dismissed, heldKeys: st.heldKeys.slice(0, 3000) };
 }
 
 // 엑셀 파일 읽기(크기 제한, 엑셀이 쥐고 있으면 알려 줌)
@@ -281,10 +292,10 @@ async function readSheets(file) {
   return readXlsx(buf);
 }
 // 같은 이름이 있으면 _2, _3 … (이미 있는 파일은 덮어쓰지 않는다)
-async function writeNew(dir, base, data) {
+async function writeNew(dir, base, data, ext = '.xlsx') {
   await fs.promises.mkdir(dir, { recursive: true });
   for (let n = 1; n < 100; n++) {
-    const name = n === 1 ? `${base}.xlsx` : `${base}_${n}.xlsx`;
+    const name = n === 1 ? `${base}${ext}` : `${base}_${n}${ext}`;
     const file = path.join(dir, name);
     try {
       await fs.promises.writeFile(file, data, { flag: 'wx' });
@@ -301,6 +312,7 @@ async function pickXlsx(title, dir) {
   return picked.canceled || !picked.filePaths[0] ? null : picked.filePaths[0];
 }
 const dutyDir = () => path.join(store.root, '당번');
+const exportDir = () => path.join(app.getPath('documents'), '담벼락 내보내기');
 const isDay = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
 
 function notifyChanged() {
@@ -329,6 +341,32 @@ function startDaily() {
   setTimeout(dailyBackup, 120000); // 켜자마자는 바쁘므로 조금 뒤에
   setInterval(dailyBackup, 600000);
   for (const name of ['resume', 'unlock-screen']) powerMonitor.on(name, () => setTimeout(checkReminders, 3000));
+  setTimeout(checkUpdate, 90000); // 새 버전 확인: 켜고 잠시 뒤, 그다음 하루에 한 번
+  setInterval(checkUpdate, 86400000);
+}
+
+// ---- 새 버전 알림: 공개 저장소의 최신 Releases 버전과 견준다(보내는 것은 없고 읽기만, 실패하면 조용히 넘어감)
+const RELEASES_API = 'https://api.github.com/repos/lance06034-glitch/dambyeorak-public/releases/latest';
+const RELEASES_PAGE = 'https://github.com/lance06034-glitch/dambyeorak-public/releases/latest';
+let updateInfo = null; // { version, url }
+function newerVersion(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+}
+async function checkUpdate({ force = false } = {}) {
+  if (!force && settings.get().updateCheck === false) return updateInfo;
+  try {
+    const res = await fetch(RELEASES_API, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dambyeorak' }, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return updateInfo;
+    const version = String((await res.json())?.tag_name ?? '').replace(/^v/, '');
+    const next = /^\d+\.\d+\.\d+$/.test(version) && newerVersion(version, app.getVersion()) ? { version, url: RELEASES_PAGE } : null;
+    if (JSON.stringify(next) !== JSON.stringify(updateInfo)) { updateInfo = next; notifyChanged(); }
+  } catch {
+    // 인터넷이 없거나 학교망에서 막혀도 그냥 넘어간다.
+  }
+  return updateInfo;
 }
 
 let checking = false;
@@ -337,7 +375,9 @@ async function checkReminders() {
   checking = true;
   try {
     const options = settings.get().reminders;
-    const message = reminders.check(await store.listEvents(), options);
+    // 반복 일정은 오늘 앞뒤 사흘을 날마다 펼쳐서 본다(놓친 알림은 이틀 전까지).
+    const today = localDate();
+    const message = reminders.check(expandEvents(await store.listEvents(), addDays(today, -3), addDays(today, 3)), options);
     if (!message) return;
     showBalloon(message.title, message.body, { sound: options.sound, click: () => openDate(message.target) });
     notifyChanged();
@@ -445,10 +485,19 @@ async function dailyBackup() {
   await backupNow().catch(() => {}); // 까닭은 backupError에 적혀 화면에 나온다.
 }
 
+// 온라인 드라이브(원드라이브·구글 드라이브·드롭박스·마이박스) 폴더면 PC가 고장 나도 남는다.
+function onlineFolder(p) {
+  const full = path.resolve(p).toLowerCase();
+  const roots = [process.env.OneDrive, process.env.OneDriveCommercial, process.env.OneDriveConsumer].filter(Boolean).map((r) => path.resolve(r).toLowerCase());
+  return roots.some((r) => full === r || full.startsWith(r + path.sep)) || /[\\/](onedrive|google drive|내 드라이브|my drive|dropbox|mybox)([\\/ -]|$)/i.test(full);
+}
+
 function backupState() {
   const { on, dir } = settings.get().backup;
   const last = lastBackup();
   const disk = (p) => path.parse(path.resolve(p)).root.toLowerCase();
+  // 기록과 백업이 같은 디스크라 함께 잃을 수 있는지(어느 한쪽이 온라인 드라이브면 괜찮다)
+  const sameDisk = disk(backupDir()) === disk(store.root) && !onlineFolder(backupDir()) && !onlineFolder(store.root);
   return {
     on,
     dir: backupDir(),
@@ -456,7 +505,9 @@ function backupState() {
     running: backingUp,
     error: on ? backupError : null,
     last: last && { at: last.at, total: last.total, failed: last.failed },
-    sameDisk: disk(backupDir()) === disk(store.root),
+    sameDisk,
+    drive: disk(store.root).replace(/[\\/]+$/, '').toUpperCase(),
+    diskOk: settings.get().backupDiskOk === true, // '이대로 두기'를 눌렀음
     overdue: Boolean(on && backupError && (!last || Date.now() - Date.parse(last.at) > 3 * 86400000)),
   };
 }
@@ -1084,6 +1135,9 @@ function state() {
     quickMemo: s.quickMemo !== false,
     snippetKey: s.snippetKey !== false,
     trimMemory: s.trimMemory !== false,
+    version: app.getVersion(),
+    update: updateInfo && updateInfo.version !== s.updateSkip ? updateInfo : null,
+    updateCheck: s.updateCheck !== false,
     trimAvailable: Boolean(trimmer?.available),
   };
 }
@@ -1146,7 +1200,8 @@ function registerIpc() {
     exportIcs: async (range) => {
       const today = localDate();
       const all = await store.listEvents();
-      const events = range === 'all' ? all : all.filter((e) => e.date >= today);
+      // 앞으로의 일정: 시작이 오늘 뒤이거나, 아직 끝나지 않은 여러 날·반복 일정
+      const events = range === 'all' ? all : all.filter((e) => e.date >= today || (e.until && e.until >= today) || (e.repeat && (!e.repeat.until || e.repeat.until >= today)));
       if (events.length === 0) throw new Error(range === 'all' ? '내보낼 일정이 없습니다.' : '오늘부터 앞으로의 일정이 없습니다.');
       const owner = BrowserWindow.getFocusedWindow() ?? win;
       const picked = await dialog.showSaveDialog(owner, {
@@ -1192,21 +1247,21 @@ function registerIpc() {
       if (picked.canceled || !picked.filePaths[0]) return null;
       return readSchoolForm(picked.filePaths[0]);
     },
-    applySchoolForm: async (year, events) => {
+    applySchoolForm: async (year, events, keepEdits = true) => {
       const y = schoolYearOf(year);
       if (!Array.isArray(events)) throw new Error('일정 목록이 올바르지 않습니다.');
-      const res = await store.replaceEventsFrom(schoolSource(y), events);
+      const res = await store.replaceEventsFrom(schoolSource(y), events, { keepEdits: keepEdits !== false });
       const token = crypto.randomUUID();
-      schoolUndo.set(token, { addedIds: res.after.map((e) => e.id), before: res.before });
+      schoolUndo.set(token, { addedIds: res.after.map((e) => e.id), before: res.before, source: res.after[0]?.source ?? res.before[0]?.source, dismissed: res.dismissedBefore });
       while (schoolUndo.size > 5) schoolUndo.delete(schoolUndo.keys().next().value);
       notifyChanged();
-      return { added: res.after.length, removed: res.before.length, token };
+      return { added: res.after.length, removed: res.before.length, kept: res.kept, skipped: res.skipped, token };
     },
     undoSchoolForm: async (token) => {
       const undo = schoolUndo.get(String(token));
       if (!undo) throw new Error('되돌릴 수 없습니다.');
       schoolUndo.delete(String(token));
-      await store.undoReplaceEvents(undo.addedIds, undo.before);
+      await store.undoReplaceEvents(undo.addedIds, undo.before, { source: undo.source, dismissed: undo.dismissed });
       notifyChanged();
       return true;
     },
@@ -1260,18 +1315,18 @@ function registerIpc() {
       const roster = readRoster(await readSheets(file), { name: me, fileName: path.basename(file) });
       if (!roster || roster.rows === 0) throw new Error('당번표를 찾지 못했습니다. ‘날짜’ 열과 당번 열이 있는 표여야 합니다.');
       const source = `당번 ${roster.title}`.slice(0, 100);
-      return { name: path.basename(file), title: roster.title, source, me, events: roster.events, people: roster.people.slice(0, 60), replacing: await store.countEventsFrom(source) };
+      return { name: path.basename(file), title: roster.title, source, me, events: roster.events, people: roster.people.slice(0, 60), ...(await importInfo(source)) };
     },
-    applyRoster: async (source, events) => {
+    applyRoster: async (source, events, keepEdits = true) => {
       const src = String(source ?? '');
       if (!src.startsWith('당번 ')) throw new Error('당번표가 아닙니다.');
       if (!Array.isArray(events)) throw new Error('일정 목록이 올바르지 않습니다.');
-      const res = await store.replaceEventsFrom(src, events);
+      const res = await store.replaceEventsFrom(src, events, { keepEdits: keepEdits !== false });
       const token = crypto.randomUUID();
-      schoolUndo.set(token, { addedIds: res.after.map((e) => e.id), before: res.before });
+      schoolUndo.set(token, { addedIds: res.after.map((e) => e.id), before: res.before, source: res.after[0]?.source ?? res.before[0]?.source, dismissed: res.dismissedBefore });
       while (schoolUndo.size > 5) schoolUndo.delete(schoolUndo.keys().next().value);
       notifyChanged();
-      return { added: res.after.length, removed: res.before.length, token };
+      return { added: res.after.length, removed: res.before.length, kept: res.kept, skipped: res.skipped, token };
     },
     openDutyFolder: async () => {
       const dir = dutyDir();
@@ -1293,6 +1348,7 @@ function registerIpc() {
     updateEvent: (id, patch) => store.updateEvent(id, patch),
     removeEvent: (id) => store.removeEvent(id),
     setEventDone: (id, done) => store.setEventDone(id, Boolean(done)),
+    skipOccurrence: (id, day, back) => store.skipOccurrence(String(id), String(day), Boolean(back)),
     dismissFound: (id, key) => store.dismissFound(id, key),
     listTerms: () => store.depts.list(),
     listSenders: (date) => store.depts.senders(String(date ?? '')),
@@ -1509,6 +1565,11 @@ function registerIpc() {
       reminders.dismiss(id);
       return state();
     },
+    // 알림 미루기(기본 10분 뒤 다시)
+    snoozeAlert: (id, date, time, minutes) => {
+      reminders.snooze(String(id ?? ''), String(date ?? ''), String(time ?? ''), Number(minutes) || 10);
+      return state();
+    },
     setBackup: (value) => {
       settings.set({ backup: { ...settings.get().backup, on: Boolean(value) } });
       backupError = null;
@@ -1552,6 +1613,49 @@ function registerIpc() {
       if (!Number.isFinite(width)) throw new Error('너비가 올바르지 않습니다.');
       settings.set({ drawerWidth: Math.min(Math.max(width, DRAWER_WIDTHS[0]), DRAWER_WIDTHS[1]) });
       placer.setDrawer(drawerWidth());
+      return state();
+    },
+    setUpdateCheck: (value) => {
+      settings.set({ updateCheck: Boolean(value) });
+      if (value) checkUpdate();
+      return state();
+    },
+    checkUpdateNow: async () => ({ found: await checkUpdate({ force: true }), state: state() }),
+    skipUpdate: (version) => {
+      settings.set({ updateSkip: String(version ?? '').slice(0, 20) });
+      return state();
+    },
+    openUpdatePage: () => shell.openExternal(RELEASES_PAGE),
+    // ---- 이달 달력 내보내기: kind 'pdf'(인쇄용, A4 가로) 또는 'xlsx'(달력 + 목록). 문서담벼락 내보내기에 새로 만들어 연다.
+    exportMonth: async (year, month, kind) => {
+      const y = Number(year);
+      const m = Number(month);
+      if (!Number.isInteger(y) || y < 2000 || y > 2100 || !Number.isInteger(m) || m < 1 || m > 12) throw new Error('달이 올바르지 않습니다.');
+      const { monthData, monthBook, monthHtml } = monthLib();
+      const data = monthData(await store.listEvents(), y, m);
+      const dir = exportDir();
+      let made;
+      if (kind === 'xlsx') made = await writeNew(dir, `${y}년 ${m}월 일정`, writeXlsx(monthBook(data)));
+      else {
+        const page = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false, offscreen: false } });
+        try {
+          await page.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(monthHtml(data))}`);
+          const pdf = await page.webContents.printToPDF({ landscape: true, pageSize: 'A4', printBackground: true, margins: { top: 0.3, bottom: 0.3, left: 0.3, right: 0.3 } });
+          made = await writeNew(dir, `${y}년 ${m}월 달력`, pdf, '.pdf');
+        } finally {
+          page.destroy();
+        }
+      }
+      const problem = await shell.openPath(made.path);
+      return { ...made, opened: !problem };
+    },
+    openExportFolder: async () => {
+      await fs.promises.mkdir(exportDir(), { recursive: true });
+      await shell.openPath(exportDir());
+      return true;
+    },
+    setBackupDiskOk: (value) => {
+      settings.set({ backupDiskOk: Boolean(value) });
       return state();
     },
     setTrimMemory: (value) => {

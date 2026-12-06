@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { KeepEdits, heldSet, importedNote, rowKey } from './ImportKeep.jsx';
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const label = (key) => {
@@ -15,6 +16,7 @@ export default function SchoolYearSettings({ call, say }) {
   const [preview, setPreview] = useState(null); // { name, year, months, events, replacing }
   const [skip, setSkip] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
+  const [keep, setKeep] = useState(true); // 다시 넣을 때 직접 고친·지운 일정은 그대로
 
   const byMonth = useMemo(() => {
     if (!preview) return [];
@@ -45,22 +47,24 @@ export default function SchoolYearSettings({ call, say }) {
       return;
     }
     setSkip(new Set());
+    setKeep(true);
     setPreview(res.value);
   }
 
   async function apply() {
-    const chosen = preview.events.filter((_, i) => !skip.has(i));
+    const chosen = preview.events.filter((e, i) => !skip.has(i) && !held.has(rowKey(e)));
     setBusy(true);
-    const res = await call('applySchoolForm', preview.year, chosen);
+    const res = await call('applySchoolForm', preview.year, chosen, keep);
     setBusy(false);
     if (!res) return;
-    const { added, removed, token } = res.value;
+    const { added, token } = res.value;
     setPreview(null);
-    say(`${preview.year}학년도 학사일정 ${added}건을 달력에 넣었습니다${removed ? `(전에 넣은 ${removed}건은 바꿈)` : ''}.`, { action: { label: '되돌리기', run: () => call('undoSchoolForm', token) } });
+    say(`${preview.year}학년도 학사일정 ${added}건을 달력에 넣었습니다${importedNote(res.value)}.`, { action: { label: '되돌리기', run: () => call('undoSchoolForm', token) } });
   }
 
   const toggle = (i) => setSkip((old) => { const next = new Set(old); if (next.has(i)) next.delete(i); else next.add(i); return next; });
-  const count = preview ? preview.events.length - skip.size : 0;
+  const held = heldSet(preview, keep);
+  const count = preview ? preview.events.filter((e, i) => !skip.has(i) && !held.has(rowKey(e))).length : 0;
 
   return (
     <div className="school-form">
@@ -77,18 +81,19 @@ export default function SchoolYearSettings({ call, say }) {
         <div className="school-preview">
           <p>
             <b>{preview.name}</b> · {preview.year}학년도 · {preview.events.length}건
-            {preview.replacing > 0 && <span className="quiet"> · 전에 넣은 {preview.replacing}건은 이것으로 바뀝니다</span>}
+            {preview.replacing - (keep ? preview.edited ?? 0 : 0) > 0 && <span className="quiet"> · 전에 넣은 {preview.replacing - (keep ? preview.edited ?? 0 : 0)}건은 이것으로 바뀝니다</span>}
           </p>
+          <KeepEdits preview={preview} keep={keep} onChange={setKeep} />
           <div className="school-list">
             {byMonth.map(([m, list]) => (
               <section key={m}>
                 <h4>{m}월 <span className="quiet">{list.length}건</span></h4>
                 {list.map((e) => (
-                  <label key={e.i} className={skip.has(e.i) ? 'off' : undefined}>
-                    <input type="checkbox" checked={!skip.has(e.i)} onChange={() => toggle(e.i)} />
+                  <label key={e.i} className={skip.has(e.i) || held.has(rowKey(e)) ? 'off' : undefined} title={held.has(rowKey(e)) ? '담벼락에서 직접 고치거나 지운 일정이라 넣지 않습니다' : undefined}>
+                    <input type="checkbox" checked={!skip.has(e.i) && !held.has(rowKey(e))} disabled={held.has(rowKey(e))} onChange={() => toggle(e.i)} />
                     <span className="school-date">{label(e.date)}</span>
                     {e.time && <b>{e.time}</b>}
-                    <span>{e.title}</span>
+                    <span>{e.title}{held.has(rowKey(e)) && <span className="quiet"> · 고치거나 지운 일정이라 그대로 둠</span>}</span>
                   </label>
                 ))}
               </section>

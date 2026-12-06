@@ -48,7 +48,7 @@ function withDetail(message, detail) {
 }
 
 const BUSY = new Set([500, 502, 503, 504]);
-async function request(pathname, { apiKey, body, fetch = globalThis.fetch, retryDelay = 1500, timeout = TIMEOUT }) {
+async function request(pathname, { apiKey, body, fetch = globalThis.fetch, retryDelay = 1500, timeout = TIMEOUT, retries = 2 }) {
   for (let tries = 0; ; tries++) {
     let response;
     let data;
@@ -67,7 +67,7 @@ async function request(pathname, { apiKey, body, fetch = globalThis.fetch, retry
     }
     if (response.ok) return data;
     // 서버가 잠깐 붐빌 때(500·502·503·504)가 많아 조금씩 더 기다리며 두 번까지 다시 시도한다(1.5초, 4.5초 뒤).
-    if (BUSY.has(response.status) && tries < 2) {
+    if (BUSY.has(response.status) && tries < retries) {
       await new Promise((r) => setTimeout(r, retryDelay * (tries === 0 ? 1 : 3)));
       continue;
     }
@@ -94,6 +94,24 @@ function readSummary(response) {
   return { headline, points, model: typeof response.modelVersion === 'string' ? response.modelVersion : MODEL };
 }
 
+// 담벼락이 쓰는 모델이 붐비면(5xx) 다른 Gemini 모델로 한 번씩 더 해 본다. 다른 모델에는 생각 설정을 빼고 보낸다(모델마다 받는 값이 달라서).
+// 그 키로 쓸 수 없는 모델(404)은 건너뛰고, 모두 안 되면 처음의 '바쁩니다'를 알린다.
+const FALLBACKS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+async function generate({ apiKey, body, fetch, retryDelay, timeout }) {
+  let busy = null;
+  for (const [i, model] of [MODEL, ...FALLBACKS].entries()) {
+    const sent = i === 0 ? body : { ...body, generationConfig: { ...body.generationConfig, thinkingConfig: undefined } };
+    try {
+      return await request(`models/${model}:generateContent`, { apiKey, body: sent, fetch, retryDelay, timeout, retries: i === 0 ? 2 : 0 });
+    } catch (err) {
+      const status = err?.detail?.http;
+      if (!BUSY.has(status) && !(i > 0 && status === 404)) throw err;
+      if (err.detail) err.detail.model = model;
+      busy ??= err;
+    }
+  }
+  throw busy;
+}
 async function summarizeText({ apiKey, date, text, fetch, retryDelay }) {
   if (!text.trim()) throw new Error('요약할 글이 없습니다.');
   if (Array.from(text).length > MAX_CHARS) throw new Error(`글이 너무 길어 요약할 수 없습니다. ${MAX_CHARS.toLocaleString('ko-KR')}자까지 됩니다.`);
@@ -108,7 +126,7 @@ async function summarizeText({ apiKey, date, text, fetch, retryDelay }) {
     },
     store: false, // AI Studio에 요청과 응답을 기록으로 남기지 않는다.
   };
-  return readSummary(await request(`models/${MODEL}:generateContent`, { apiKey, body, fetch, retryDelay }));
+  return readSummary(await generate({ apiKey, body, fetch, retryDelay }));
 }
 
 // 정해 둔 모양(JSON)으로 답을 받는다. 발표 자료처럼 요약 말고 다른 정리에 쓴다.
@@ -116,7 +134,7 @@ async function summarizeText({ apiKey, date, text, fetch, retryDelay }) {
 async function generateJson({ apiKey, system, text, files = [], schema, fetch, retryDelay, maxChars = MAX_CHARS, timeout = TIMEOUT }) {
   if (!String(text ?? '').trim() && !files.length) throw new Error('정리할 글이 없습니다.');
   if (Array.from(text).length > maxChars) throw new Error(`글이 너무 깁니다. ${maxChars.toLocaleString('ko-KR')}자까지 됩니다.`);
-  const ask = (thinkingLevel, maxOutputTokens) => request(`models/${MODEL}:generateContent`, {
+  const ask = (thinkingLevel, maxOutputTokens) => generate({
     apiKey,
     fetch,
     retryDelay,

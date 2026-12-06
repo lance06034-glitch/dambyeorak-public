@@ -148,3 +148,58 @@ test('윈도우 시각이 자정을 넘겨도 어제 것과 섞이지 않는다'
   assert.equal(r.check([e], timed, at('2026-11-26 23:39')), null);
   assert.equal(r.check([e], timed, at('2026-11-26 23:40')).title, '일정 알림 · 30분 뒤');
 });
+
+test('놓친 알림: 꺼져 있던 동안 알릴 때가 지난 일정은 켰을 때 한 번 모아 알리고 알림 줄에 남긴다', (t) => {
+  const { file, r } = setup(t);
+  const events = [event(), event({ id: 'b', time: '10:00', title: '교직원 회의' }), event({ id: 'c', time: '16:00', title: '아직 안 지남' })];
+  assert.equal(r.check(events, timed, at('2026-11-26 08:00')), null); // 아침에 켜 두었다가
+  const m = r.check(events, timed, at('2026-11-26 15:00')); // 꺼져 있다 오후에 켬
+  assert.equal(m.title, '꺼져 있던 동안 지난 일정 2개');
+  assert.equal(m.body, '10:00 교직원 회의\n14:00 학부모 총회');
+  assert.deepEqual(r.open(at('2026-11-26 15:00').getTime()).map((o) => [o.id, o.missed]), [['b', true], ['a', true]]);
+  assert.equal(r.check(events, timed, at('2026-11-26 15:00:20')), null); // 되풀이하지 않음
+  assert.equal(createReminders(file).check(events, timed, at('2026-11-26 15:01')), null); // 다시 켜도
+  assert.deepEqual(createReminders(file).open(at('2026-11-26 23:00').getTime()).map((o) => o.id), ['a']); // 12시간까지 남김
+});
+
+test('놓친 알림이 아닌 것: 처음 켤 때, 켜져 있어 이미 알린 것, 알릴 때가 지난 뒤에 적은 것, 이틀보다 오래된 것', (t) => {
+  assert.equal(setup(t).r.check([event()], timed, at('2026-11-26 15:00')), null); // 처음 켬(언제부터 꺼져 있었는지 모름)
+  const running = setup(t).r;
+  running.check([event()], timed, at('2026-11-26 13:00'));
+  assert.equal(running.check([event()], timed, at('2026-11-26 13:30')).title, '일정 알림 · 30분 뒤');
+  assert.equal(running.check([event()], timed, at('2026-11-26 15:00')), null);
+  const late = setup(t).r;
+  late.check([], timed, at('2026-11-26 08:00'));
+  assert.equal(late.check([event({ createdAt: at('2026-11-26 14:30').toISOString() })], timed, at('2026-11-26 15:00')), null);
+  const long = setup(t).r;
+  long.check([], timed, at('2026-11-20 08:00'));
+  const m = long.check([event({ date: '2026-11-21' }), event({ id: 'b', date: '2026-11-25', title: '어제' })], timed, at('2026-11-26 09:00'));
+  assert.equal(m.body, '14:00 어제');
+  assert.match(m.title, /지난 일정 1개/);
+});
+
+test('마지막으로 살핀 때는 5분에 한 번만 파일에 적는다', (t) => {
+  const { file, r } = setup(t);
+  r.check([], timed, at('2026-11-26 09:00'));
+  const first = JSON.parse(fs.readFileSync(file, 'utf8')).seen;
+  r.check([], timed, at('2026-11-26 09:00:20'));
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).seen, first);
+  r.check([], timed, at('2026-11-26 09:06'));
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).seen, at('2026-11-26 09:06').getTime());
+});
+
+test('알림 미루기: 알림 줄에서 빠졌다가 10분 뒤 다시 알리고, 그사이 지운 일정은 버린다', (t) => {
+  const { file, r } = setup(t);
+  const events = [event()];
+  r.check(events, timed, at('2026-11-26 13:30'));
+  r.snooze('a', '2026-11-26', '14:00', 10, at('2026-11-26 13:31').getTime());
+  assert.deepEqual(r.open(at('2026-11-26 13:31').getTime()), []);
+  assert.equal(r.check(events, timed, at('2026-11-26 13:40')), null);
+  const m = createReminders(file).check(events, timed, at('2026-11-26 13:41')); // 껐다 켜도 기억
+  assert.deepEqual([m.title, m.body], ['다시 알림', '14:00 학부모 총회']);
+  const again = createReminders(file);
+  assert.deepEqual(again.open(at('2026-11-26 14:30').getTime()).map((o) => [o.id, o.again]), [['a', true]]);
+  assert.deepEqual(again.open(at('2026-11-26 14:42').getTime()), []); // 다시 알린 뒤 1시간까지
+  again.snooze('a', '2026-11-26', '14:00', 10, at('2026-11-26 13:45').getTime());
+  assert.equal(again.check([], timed, at('2026-11-26 14:00')), null); // 지운 일정
+});

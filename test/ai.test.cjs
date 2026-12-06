@@ -90,13 +90,30 @@ test('서버가 붐빌 때(5xx)만 두 번까지 다시 시도하고, 한도 초
     await summarize(async () => { n++; return apiError(status, code); }).catch(() => {});
     return n;
   };
-  assert.equal(await count(503, 'UNAVAILABLE'), 3);
-  assert.equal(await count(500, 'INTERNAL'), 3);
+  // 담벼락 모델 3번(처음 + 다시 두 번) + 다른 모델 두 개 한 번씩
+  assert.equal(await count(503, 'UNAVAILABLE'), 5);
+  assert.equal(await count(500, 'INTERNAL'), 5);
   assert.equal(await count(429, 'RESOURCE_EXHAUSTED'), 1);
   assert.equal(await count(400, 'INVALID_ARGUMENT'), 1);
   let n = 0;
   const result = await summarize(async () => (n++ === 0 ? apiError(503, 'UNAVAILABLE') : reply(200, message(good))));
   assert.equal(result.headline, good.headline);
+});
+
+test('계속 붐비면 다른 Gemini 모델로(생각 설정 없이) 보내고, 그 키로 못 쓰는 모델은 건너뛴다', async () => {
+  const calls = [];
+  const fetch = async (url, init) => {
+    const model = /models\/([^:]+):/.exec(String(url))[1];
+    calls.push([model, Boolean(JSON.parse(init.body).generationConfig.thinkingConfig)]);
+    if (model === MODEL) return apiError(503, 'UNAVAILABLE');
+    if (model === 'gemini-3.6-flash') return apiError(404, 'NOT_FOUND');
+    return reply(200, message(good));
+  };
+  const result = await summarize(fetch);
+  assert.equal(result.headline, good.headline);
+  assert.deepEqual(calls, [[MODEL, true], [MODEL, true], [MODEL, true], ['gemini-3.6-flash', false], ['gemini-3.5-flash-lite', false]]);
+  const allBusy = await summarize(async () => apiError(503, 'UNAVAILABLE')).catch((e) => e);
+  assert.match(allBusy.message, /바쁩/);
 });
 
 test('빈 글과 너무 긴 글은 보내지 않는다', async () => {
