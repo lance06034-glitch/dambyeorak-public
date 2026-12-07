@@ -29,6 +29,11 @@ const { parseRoster } = require('./depts.cjs');
 const { summarizeText, checkKey } = require('./ai.cjs');
 const { createTrimmer } = require('./mem-trim.cjs');
 const { expandEvents, addDays } = require('../src/recur.mjs');
+const { createTimetable } = require('./timetable.cjs');
+const { createLaunchers } = require('./launchers.cjs');
+const updater = require('./updater.cjs');
+const { lessonsToAlert } = require('../src/timetable.mjs');
+const { holidaysOf } = require('../src/holidays.mjs');
 // 가끔 쓰는 기능(발표 자료·엑셀 양식·학사일정·당번·문서 읽기)의 모듈은 처음 쓸 때 불러온다. 시작이 빨라지고 메모리를 덜 쓴다.
 const lazy = (load) => { let mod = null; return () => (mod ??= load()); };
 const slidesLib = lazy(() => require('./slides.cjs'));
@@ -80,6 +85,10 @@ let onBalloon = null; // 마지막으로 띄운 윈도우 알림을 눌렀을 �
 let backingUp = false;
 let backupError = null;
 let boxes = null; // 파일함들
+let timetable = null; // 내 시간표(저장 폴더의 _앱데이터 안 시간표.json)
+let ttWin = null; // 시간표 창
+let launchers = null; // 바탕화면·시작 메뉴 바로 가기
+let sessionEnding = false; // 윈도우를 끄는 중(이때는 새 버전으로 바꾸지 않는다)
 let boxWatchers = [];
 const pickedFolders = new Set(); // 사용자가 창에서 직접 고른 폴더만 파일함에 연결할 수 있다.
 const summarizing = new Set();
@@ -107,6 +116,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
     calendars?.stop();
+    if (pendingUpdate && !sessionEnding) launchUpdateHelper();
   });
   app.on('window-all-closed', () => {
     // 탐색기가 다시 시작되면 바탕화면에 붙은 창이 함께 닫힐 수 있어 다시 연다.
@@ -151,6 +161,7 @@ function start() {
     backupDiskOk: false, // 백업이 기록과 같은 디스크여도 괜찮다고 했는지(위쪽 안내를 다시 띄우지 않음)
     updateCheck: true, // 새 버전이 나오면 알려 주기
     updateSkip: '', // '이 버전 건너뛰기'를 누른 버전
+    launcherAsked: false, // 바로 가기 만들기 안내에 답했는지
     keys: {}, // 바꾼 단축키 { 기능: 'Control+Alt+K' }
     appKeys: {}, // 바꾼 담벼락 안 단축키 { 기능: 'Control+K' }
     phraseOn: true, // 문구 숫자 키
@@ -167,6 +178,18 @@ function start() {
     appDir: app.isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '..'),
     passHome: !app.isPackaged,
   });
+  launchers = createLaunchers({
+    shell,
+    target: process.execPath,
+    appDir: app.isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '..'),
+    passHome: !app.isPackaged,
+    icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
+    places: { desktop: app.getPath('desktop'), startMenu: path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs') },
+  });
+  // 새 버전으로 바꾸고 다시 켠 것이면 그 결과를 읽고, 받아 두었던 임시 파일은 지운다.
+  updateDone = updater.readResult(updateResultFile(), app.getVersion());
+  // 도우미(임시 폴더의 새 담벼락.exe)가 아직 끝나는 중일 수 있어 조금 뒤에 지운다.
+  setTimeout(() => { if (!pendingUpdate && install.phase === 'idle') fs.rm(updateStage(), { recursive: true, force: true }, () => {}); }, 30000).unref?.();
   reminders = createReminders(path.join(app.getPath('userData'), 'reminders.json'));
   openRoot(settings.get().root);
   registerIpc();
@@ -203,6 +226,8 @@ function openRoot(root) {
   store = createStore(root);
   boxes = createBoxes(root, writeAtomic);
   snippets = createSnippets(root, writeAtomic);
+  timetable = createTimetable(root, writeAtomic);
+  timetable.load().then((r) => { if (r.changed) notifyChanged(); });
   if (watcher) watcher.close();
   watcher = null;
   try {
@@ -210,7 +235,8 @@ function openRoot(root) {
     let timer = null;
     watcher = fs.watch(root, { recursive: true }, () => {
       clearTimeout(timer);
-      timer = setTimeout(notifyChanged, 250);
+      // 다른 PC가 시간표를 바꿨을 수도 있어 다시 읽어 둔다(바뀌지 않았으면 파일 시각만 본다).
+      timer = setTimeout(() => { timetable.load().catch(() => {}).finally(notifyChanged); }, 250);
     });
     watcher.on('error', () => notifyChanged());
     watchBoxes();
@@ -320,7 +346,7 @@ function notifyChanged() {
 }
 
 function windows() {
-  return [win, float?.win, ...panelWindows().map((p) => p.win)].filter((w) => w && !w.isDestroyed());
+  return [win, float?.win, ttWin, ...panelWindows().map((p) => p.win)].filter((w) => w && !w.isDestroyed());
 }
 
 function localDate(d = new Date()) {
@@ -338,6 +364,7 @@ function showBalloon(title, content, { sound = false, click = null } = {}) {
 function startDaily() {
   setTimeout(checkReminders, 8000);
   setInterval(checkReminders, 20000);
+  setInterval(checkClasses, 20000);
   setTimeout(dailyBackup, 120000); // 켜자마자는 바쁘므로 조금 뒤에
   setInterval(dailyBackup, 600000);
   for (const name of ['resume', 'unlock-screen']) powerMonitor.on(name, () => setTimeout(checkReminders, 3000));
@@ -346,9 +373,11 @@ function startDaily() {
 }
 
 // ---- 새 버전 알림: 공개 저장소의 최신 Releases 버전과 견준다(보내는 것은 없고 읽기만, 실패하면 조용히 넘어감)
-const RELEASES_API = 'https://api.github.com/repos/lance06034-glitch/dambyeorak-public/releases/latest';
+// 시험할 때만 WALL_UPDATE_API로 127.0.0.1의 가짜 서버를 쓸 수 있다(그때만 그 서버에서 받는 것을 허용).
+const LOCAL_UPDATE = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.WALL_UPDATE_API ?? '');
+const RELEASES_API = LOCAL_UPDATE ? process.env.WALL_UPDATE_API : 'https://api.github.com/repos/lance06034-glitch/dambyeorak-public/releases/latest';
 const RELEASES_PAGE = 'https://github.com/lance06034-glitch/dambyeorak-public/releases/latest';
-let updateInfo = null; // { version, url }
+let updateInfo = null; // { version, url, asset: { name, url, size, sha256 } | null }
 function newerVersion(a, b) {
   const pa = String(a).split('.').map(Number);
   const pb = String(b).split('.').map(Number);
@@ -360,13 +389,123 @@ async function checkUpdate({ force = false } = {}) {
   try {
     const res = await fetch(RELEASES_API, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dambyeorak' }, signal: AbortSignal.timeout(15000) });
     if (!res.ok) return updateInfo;
-    const version = String((await res.json())?.tag_name ?? '').replace(/^v/, '');
-    const next = /^\d+\.\d+\.\d+$/.test(version) && newerVersion(version, app.getVersion()) ? { version, url: RELEASES_PAGE } : null;
+    const release = await res.json();
+    const version = String(release?.tag_name ?? '').replace(/^v/, '');
+    const next = /^\d+\.\d+\.\d+$/.test(version) && newerVersion(version, app.getVersion()) ? { version, url: RELEASES_PAGE, asset: updater.pickAsset(release, version, { allowLocal: LOCAL_UPDATE }) } : null;
     if (JSON.stringify(next) !== JSON.stringify(updateInfo)) { updateInfo = next; notifyChanged(); }
   } catch {
     // 인터넷이 없거나 학교망에서 막혀도 그냥 넘어간다.
   }
   return updateInfo;
+}
+
+// ---- 새 버전 자동 설치: 받기 → 풀기·확인 → 담벼락을 끄면 도우미가 파일을 바꾸고 다시 켠다.
+let install = { phase: 'idle', percent: 0, message: '' }; // idle | download | extract | ready | error
+let pendingUpdate = null; // { src, keep, version, relaunch } 끌 때 바꿀 것
+let updateDone = null; // 다시 켠 뒤 보여 줄 결과 { ok, version, message }
+let folderWritable = null;
+const updateStage = () => path.join(app.getPath('temp'), 'dambyeorak-update');
+const updateResultFile = () => path.join(app.getPath('userData'), 'update-result.json');
+function setInstall(next) {
+  install = next;
+  notifyChanged();
+}
+// 자동으로 바꿀 수 없는 까닭(없으면 null)
+function installWhy() {
+  if (process.platform !== 'win32') return '윈도우에서만 자동으로 바꿀 수 있습니다.';
+  if (!app.isPackaged) return '개발용으로 켠 담벼락이라 자동으로 바꾸지 않습니다.';
+  if (path.basename(process.execPath).toLowerCase() !== updater.EXE.toLowerCase()) return '실행 파일 이름이 바뀌어 있어 자동으로 바꿀 수 없습니다.';
+  folderWritable ??= updater.writable(path.dirname(process.execPath));
+  if (!folderWritable) return '담벼락 폴더가 Program Files처럼 쓸 수 없는 곳에 있어 자동으로 바꿀 수 없습니다.';
+  if (updateInfo && !updateInfo.asset) return '이 버전에는 받을 zip 파일이 없습니다.';
+  return null;
+}
+async function installUpdate() {
+  if (install.phase === 'download' || install.phase === 'extract') return state();
+  if (install.phase === 'ready' && pendingUpdate) {
+    await quitForUpdate();
+    return state();
+  }
+  const info = updateInfo;
+  if (!info) throw new Error('받을 새 버전이 없습니다. ‘지금 확인’을 먼저 눌러 주세요.');
+  const why = installWhy();
+  if (why) throw new Error(why);
+  const stage = updateStage();
+  const zip = path.join(stage, info.asset.name);
+  setInstall({ phase: 'download', percent: 0, message: '' });
+  try {
+    await fs.promises.rm(stage, { recursive: true, force: true });
+    await fs.promises.mkdir(stage, { recursive: true });
+    let shown = 0;
+    await updater.download({
+      ...info.asset,
+      file: zip,
+      allowLocal: LOCAL_UPDATE,
+      onProgress: (p) => {
+        const pc = Math.floor(p * 100);
+        if (pc >= shown + 2) { shown = pc; install = { ...install, percent: pc }; notifyChanged(); }
+      },
+    });
+    setInstall({ phase: 'extract', percent: 100, message: '' });
+    await updater.extract(zip, path.join(stage, '새 버전'));
+    const src = updater.checkExtracted(path.join(stage, '새 버전'), info.version);
+    await fs.promises.rm(zip, { force: true });
+    pendingUpdate = { src, keep: path.join(stage, '이전'), version: info.version, relaunch: false };
+    setInstall({ phase: 'ready', percent: 100, message: '' });
+  } catch (err) {
+    pendingUpdate = null;
+    fs.rm(stage, { recursive: true, force: true }, () => {});
+    setInstall({ phase: 'error', percent: 0, message: friendly(err) });
+    throw err;
+  }
+  await quitForUpdate();
+  return state();
+}
+// 고치던 원문이 있으면 먼저 묻고, 끄기로 하면 끈 뒤 바꾸고 다시 켠다.
+async function quitForUpdate() {
+  pendingUpdate.relaunch = true;
+  if (!(await requestQuit())) pendingUpdate.relaunch = false;
+}
+function launchUpdateHelper() {
+  const p = pendingUpdate;
+  pendingUpdate = null;
+  try {
+    updater.launchHelper(
+      { pid: process.pid, src: p.src, dst: path.dirname(process.execPath), keep: p.keep, result: updateResultFile(), version: p.version, from: app.getVersion(), relaunch: p.relaunch, args: process.argv.slice(1) },
+      { runner: path.join(p.src, updater.EXE), stage: updateStage(), log: path.join(app.getPath('userData'), 'update-log.txt') },
+    );
+  } catch (err) {
+    console.error('[update]', err);
+  }
+}
+
+// ---- 바로 가기 상태는 잠깐 기억해 둔다(state()를 자주 부르므로)
+let launcherCache = null;
+function launcherState() {
+  if (!launcherCache || Date.now() - launcherCache.at > 30000) launcherCache = { at: Date.now(), value: launchers.status() };
+  return launcherCache.value;
+}
+
+// ---- 수업 시작 전 알림(시간표 창에서 켬). 20초마다 보고, 같은 수업은 한 번만 알린다.
+const classAlerted = new Set();
+const holidayYears = new Map();
+function holidaysFor(day) {
+  const y = Number(day.slice(0, 4));
+  if (!holidayYears.has(y)) holidayYears.set(y, holidaysOf(y));
+  return holidayYears.get(y);
+}
+function checkClasses() {
+  const tt = timetable?.get();
+  if (!tt?.alert || quitting) return;
+  const d = new Date();
+  const day = localDate(d);
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  for (const l of lessonsToAlert(tt, day, time, holidaysFor(day))) {
+    if (classAlerted.has(l.key)) continue;
+    classAlerted.add(l.key);
+    showBalloon(`${tt.alertBefore}분 뒤 ${l.no}교시`, `${l.text} (${l.start}~${l.end})`, { sound: settings.get().reminders?.sound, click: () => openTimetable() });
+  }
+  if (classAlerted.size > 50) classAlerted.clear();
 }
 
 let checking = false;
@@ -430,6 +569,42 @@ function openTable(id, name) {
   w.on('closed', () => { if (tableWins.get(id) === w) tableWins.delete(id); });
   tableWins.set(id, w);
   w.loadFile(INDEX, { hash: `table/${id}` });
+}
+
+// ---- 내 시간표 창(#timetable). 고친 것은 창에서 잠시 뒤 저절로 저장하고, 닫기 전에 한 번 더 저장하게 한다.
+function openTimetable() {
+  if (ttWin && !ttWin.isDestroyed()) {
+    if (ttWin.isMinimized()) ttWin.restore();
+    ttWin.show();
+    ttWin.focus();
+    return;
+  }
+  const w = new BrowserWindow({
+    width: 780,
+    height: 500,
+    minWidth: 520,
+    minHeight: 340,
+    show: false,
+    title: '내 시간표 - 담벼락',
+    icon: ICON,
+    autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1e1b' : '#eceeea',
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
+  });
+  w.setMenu(null);
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('did-finish-load', () => w.webContents.setZoomFactor(settings.get().zoom));
+  w.once('ready-to-show', () => w.show());
+  w.on('close', (e) => {
+    if (w.saved || quitting) return;
+    e.preventDefault();
+    w.webContents.send('table-flush');
+    setTimeout(() => { if (!w.isDestroyed()) { w.saved = true; w.close(); } }, 1500);
+  });
+  w.on('closed', () => { if (ttWin === w) ttWin = null; });
+  ttWin = w;
+  w.loadFile(INDEX, { hash: 'timetable' });
 }
 
 // 책등의 '예산 장부'는 저장 폴더의 '예산 장부.csv'를 연다(없으면 열 이름만 넣어 만든다).
@@ -970,8 +1145,8 @@ function createWindow() {
     setImmediate(requestQuit);
   });
   // 윈도우를 끌 때는 막지 않는다.
-  current.on('query-session-end', () => { quitting = true; });
-  current.on('session-end', () => { quitting = true; });
+  current.on('query-session-end', () => { quitting = true; sessionEnding = true; });
+  current.on('session-end', () => { quitting = true; sessionEnding = true; });
   for (const name of ['maximize', 'unmaximize']) {
     current.on(name, () => {
       if (settings.get().maximized !== current.isMaximized()) settings.set({ maximized: current.isMaximized() });
@@ -994,7 +1169,7 @@ function createWindow() {
 // 끄기 전에, 고치던 원문이 있으면 먼저 물어본다.
 let asking = false;
 async function requestQuit(relaunch = false) {
-  if (asking) return;
+  if (asking) return false;
   if (dirty && win && !win.isDestroyed()) {
     asking = true;
     showApp();
@@ -1008,10 +1183,13 @@ async function requestQuit(relaunch = false) {
       noLink: true,
     });
     asking = false;
-    if (response !== 1) return;
+    if (response !== 1) return false;
   }
-  if (relaunch) app.relaunch();
+  // 새 버전이 준비돼 있으면 다시 켜는 것도 도우미가 한다(지금 것을 먼저 켜면 파일을 바꾸지 못한다).
+  if (relaunch && pendingUpdate) pendingUpdate.relaunch = true;
+  else if (relaunch) app.relaunch();
   app.quit();
+  return true;
 }
 
 function minimizeApp() {
@@ -1136,7 +1314,11 @@ function state() {
     snippetKey: s.snippetKey !== false,
     trimMemory: s.trimMemory !== false,
     version: app.getVersion(),
-    update: updateInfo && updateInfo.version !== s.updateSkip ? updateInfo : null,
+    timetable: timetable?.get() ?? null,
+    update: updateInfo && updateInfo.version !== s.updateSkip ? { version: updateInfo.version, url: updateInfo.url } : null,
+    install: { ...install, why: installWhy() },
+    updateDone,
+    launchers: { ...launcherState(), asked: s.launcherAsked === true, packaged: app.isPackaged },
     updateCheck: s.updateCheck !== false,
     trimAvailable: Boolean(trimmer?.available),
   };
@@ -1447,6 +1629,17 @@ function registerIpc() {
       const message = await shell.openPath(target.path);
       if (message) throw new Error(`엑셀로 열지 못했습니다. (${message})`);
     },
+    // ---- 내 시간표
+    openTimetable: () => openTimetable(),
+    getTimetable: async () => (await timetable.load()).value,
+    saveTimetable: async (value) => {
+      const saved = await timetable.save(value);
+      notifyChanged();
+      return saved;
+    },
+    timetableSaved: () => {
+      if (ttWin && !ttWin.isDestroyed()) { ttWin.saved = true; ttWin.close(); }
+    },
     // 표 창이 닫히기 전 저장을 마쳤다고 알린다.
     tableSaved: (id) => {
       const w = tableWins.get(String(id));
@@ -1626,6 +1819,32 @@ function registerIpc() {
       return state();
     },
     openUpdatePage: () => shell.openExternal(RELEASES_PAGE),
+    installUpdate: () => installUpdate(),
+    clearUpdateDone: () => {
+      updateDone = null;
+      return state();
+    },
+    // 바로 가기: where = 'desktop' | 'startMenu' | 'both'
+    makeLauncher: (where) => {
+      const places = where === 'both' ? ['desktop', 'startMenu'] : [String(where)];
+      const made = [];
+      const problems = [];
+      for (const w of places) {
+        try {
+          made.push({ where: w, result: launchers.make(w) });
+        } catch (err) {
+          problems.push(err.message);
+        }
+      }
+      launcherCache = null;
+      settings.set({ launcherAsked: true });
+      if (!made.length) throw new Error(problems.join(' '));
+      return { made, problems, state: state() };
+    },
+    skipLaunchers: () => {
+      settings.set({ launcherAsked: true });
+      return state();
+    },
     // ---- 이달 달력 내보내기: kind 'pdf'(인쇄용, A4 가로) 또는 'xlsx'(달력 + 목록). 문서담벼락 내보내기에 새로 만들어 연다.
     exportMonth: async (year, month, kind) => {
       const y = Number(year);

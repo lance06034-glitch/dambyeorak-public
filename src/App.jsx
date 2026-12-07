@@ -10,12 +10,15 @@ import SnippetPane from './Snippets.jsx';
 import { PANEL_NAMES } from './FloatPanel.jsx';
 import SummaryList from './SummaryList.jsx';
 import Upcoming from './Upcoming.jsx';
+import UpdateBanner from './UpdateBanner.jsx';
 import { ResizeGrips, Splitter, WindowButtons } from './WindowFrame.jsx';
 import { compareEvents, dayLabel, fromKey, fullDayLabel, monthGrid, shiftMonth, toKey } from './dates.mjs';
 import { dragged, leaving, outsideText } from './drag.mjs';
 import { arrangeLinks, linkActions } from './links.mjs';
 import { openAlerts } from './remind.mjs';
 import { expandEvents, addDays as shiftDay, daysFrom } from './recur.mjs';
+import { classNow, classLine } from './timetable.mjs';
+import { holidaysOf } from './holidays.mjs';
 import { useRemembered } from './remember.mjs';
 import { actionFor } from './shortcuts.mjs';
 import { appKey, buildAppKeymap, keyText, setAppKeys } from './keys.mjs';
@@ -56,6 +59,7 @@ const SPINES = [
   { pane: 'snippets', label: '문구', color: '#4f86e0', title: '문구·양식', key: 'snippets' },
   { pane: 'files', label: '파일함', color: '#d0873a', title: '파일함', appKey: 'files' },
   { pane: 'ledger', label: '예산 장부', color: '#3f9a6a', title: '예산 장부 (품의·지출을 적는 표 창)', window: true },
+  { pane: 'timetable', label: '시간표', color: '#2f8f9d', title: '내 시간표 (반·과목을 적어 두고 지금 수업 보기)', window: true },
   { pane: 'search', label: '찾기', color: '#8d63c9', title: '글과 일정에서 찾기', appKey: 'search' },
   { pane: 'memo', label: '메모', color: '#cf5f7d', title: '빠른 메모 창', key: 'quickMemo', window: true },
 ];
@@ -85,6 +89,7 @@ export default function App() {
   const [backupNoted, setBackupNoted] = useState(false); // 백업 실패 알림을 닫았는지
   const [diskNoted, setDiskNoted] = useState(false); // '백업이 같은 디스크' 안내를 이번에만 닫았는지
   const [updateNoted, setUpdateNoted] = useState(false); // 새 버전 안내를 이번에만 닫았는지
+  const [launcherNoted, setLauncherNoted] = useState(false); // 바로 가기 안내를 이번에만 닫았는지
   const [pane, setPane] = useState(null); // 왼쪽 구역: null(담벼락·날짜) | 'files' | 'search' | 'archive'
   const [query, setQuery] = useState('');
   const lastFound = useRef(null); // 찾기 결과에서 마지막으로 연 것
@@ -118,7 +123,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return undefined;
-    const timer = setTimeout(() => setToast(null), toast.action ? 8000 : 4000);
+    const timer = setTimeout(() => setToast(null), toast.ms ?? (toast.action ? 8000 : 4000));
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -688,6 +693,18 @@ export default function App() {
   const nearEvents = useMemo(() => expandEvents(events, shiftDay(now.today, -60), shiftDay(now.today, 31)), [events, now.today]);
   const alerts = openAlerts(settings?.alerts, nearEvents);
   const backup = settings?.backup;
+  // 위쪽 '지금 수업' 한 줄(시간표에서 켠 때만, 주말·공휴일은 쉼)
+  const thisYear = Number(now.today.slice(0, 4));
+  const yearHolidays = useMemo(() => holidaysOf(thisYear), [thisYear]);
+  const timetable = settings?.timetable;
+  const classInfo = useMemo(() => (timetable?.show ? classNow(timetable, now.today, now.time, yearHolidays) : null), [timetable, now.today, now.time, yearHolidays]);
+  // 새 버전으로 바꾸고 다시 켠 뒤 한 번 알린다.
+  const doneVersion = settings?.updateDone?.ok ? settings.updateDone.version : null;
+  useEffect(() => {
+    if (!doneVersion) return;
+    say(`새 버전 ${doneVersion}으로 바꿨습니다. 기록과 설정은 그대로입니다.`, { ms: 10000 });
+    call('clearUpdateDone');
+  }, [doneVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function openSettings(name = null) {
     if (!settings) return;
@@ -955,6 +972,11 @@ export default function App() {
     <div className={settings?.pinned ? 'app locked' : 'app'}>
       <header className="bar">
         <strong>담벼락</strong>
+        {classInfo && (
+          <button type="button" className={classInfo.current?.text ? 'class-now in-class' : 'class-now'} title="내 시간표 열기" onClick={() => call('openTimetable')}>
+            {classLine(classInfo)}
+          </button>
+        )}
         <div className="bar-actions">
           {settings && (
             <button type="button" title={`바탕화면에 깔아 두고 위치와 크기 잠그기 (${appKey('pin')})`} aria-pressed={settings.pinned} disabled={!settings.pinAvailable} onClick={actions.pin}>
@@ -994,12 +1016,32 @@ export default function App() {
         </div>
       )}
 
-      {settings?.update && !updateNoted && (
-        <div className="problem soft" role="status">
-          <span>담벼락 새 버전 {settings.update.version}이 나왔습니다(지금 {settings.version}). 받는 곳에서 zip을 받아 담벼락 폴더를 새것으로 바꾸면 됩니다. 기록과 설정은 그대로 남습니다.</span>
+      {settings?.updateDone && !settings.updateDone.ok && (
+        <div className="problem" role="alert">
+          <span>새 버전{settings.updateDone.version ? ` ${settings.updateDone.version}` : ''}으로 바꾸지 못해 원래 담벼락({settings.version})을 켰습니다. {settings.updateDone.message}</span>
           <button type="button" onClick={() => call('openUpdatePage')}>받는 곳 열기</button>
-          <button type="button" onClick={() => change('skipUpdate', settings.update.version)}>이 버전 건너뛰기</button>
-          <button type="button" className="link" onClick={() => setUpdateNoted(true)}>나중에</button>
+          <button type="button" className="link" onClick={() => change('clearUpdateDone')}>닫기</button>
+        </div>
+      )}
+
+      {settings?.update && (!updateNoted || ['download', 'extract'].includes(settings.install?.phase)) && (
+        <UpdateBanner
+          update={settings.update}
+          version={settings.version}
+          install={settings.install}
+          onInstall={async () => { const res = await call('installUpdate'); if (res) setSettings(res.value); }}
+          onOpen={() => call('openUpdatePage')}
+          onSkip={() => change('skipUpdate', settings.update.version)}
+          onLater={() => setUpdateNoted(true)}
+        />
+      )}
+
+      {settings?.launchers?.packaged && settings.launchers.available && !settings.launchers.asked && !settings.launchers.desktop && !settings.launchers.startMenu && !launcherNoted && (
+        <div className="problem soft" role="status">
+          <span>바탕화면과 시작 메뉴에 담벼락 바로 가기를 만들까요? 다음부터 폴더를 찾지 않고 바로 켤 수 있습니다.</span>
+          <button type="button" onClick={async () => { const res = await call('makeLauncher', 'both'); if (res) { setSettings(res.value.state); say(res.value.problems.length ? res.value.problems.join(' ') : '바탕화면과 시작 메뉴에 바로 가기를 만들었습니다.'); } }}>만들기</button>
+          <button type="button" onClick={() => change('skipLaunchers')}>괜찮아요</button>
+          <button type="button" className="link" onClick={() => setLauncherNoted(true)}>나중에</button>
         </div>
       )}
 
@@ -1089,6 +1131,7 @@ export default function App() {
             onClick={() => {
               if (sp.pane === 'memo') call('openMemo');
               else if (sp.pane === 'ledger') call('openLedger');
+              else if (sp.pane === 'timetable') call('openTimetable');
               else if (sp.pane === 'search' && shownPane !== 'search') openSearch();
               else openPane(sp.pane, true);
             }}
@@ -1377,15 +1420,26 @@ export default function App() {
           onNextDisplay={actions.nextDisplay}
           onZoom={(step) => change('changeZoom', step)}
           onResetPanes={() => setPanes(PANES)}
+          launcher={{
+            make: async (where) => {
+              const res = await call('makeLauncher', where);
+              if (!res) return;
+              setSettings(res.value.state);
+              const r = res.value.made[0]?.result;
+              say(r === 'moved' ? '옮긴 담벼락 폴더로 바로 가기를 고쳤습니다.' : r === 'same' ? '이미 바로 가기가 있습니다.' : `${where === 'desktop' ? '바탕화면' : '시작 메뉴'}에 바로 가기를 만들었습니다.`);
+            },
+          }}
           about={{
             setCheck: (value) => change('setUpdateCheck', value),
             checkNow: async () => {
               const r = await call('checkUpdateNow');
               if (!r) return;
               setSettings(r.value.state);
-              say(r.value.found ? `새 버전 ${r.value.found.version}이 있습니다. ‘받는 곳 열기’에서 받으세요.` : '지금 쓰는 것이 최신 버전입니다(인터넷이 막혀 있으면 확인하지 못할 수 있습니다).');
+              const how = r.value.state.install?.why ? '‘받는 곳 열기’에서 받으세요.' : '‘지금 바꾸기’를 누르면 받아서 바꿉니다.';
+              say(r.value.found ? `새 버전 ${r.value.found.version}이 있습니다. ${how}` : '지금 쓰는 것이 최신 버전입니다(인터넷이 막혀 있으면 확인하지 못할 수 있습니다).');
             },
             open: () => call('openUpdatePage'),
+            install: async () => { const res = await call('installUpdate'); if (res) setSettings(res.value); },
           }}
         /></Suspense>
       )}

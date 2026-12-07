@@ -20,7 +20,7 @@ function createSettings(file, defaults) {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (saved && typeof saved === 'object') {
       if (typeof saved.root === 'string' && path.isAbsolute(saved.root)) data.root = saved.root;
-      for (const key of ['pinned', 'maximized', 'drawer', 'floating', 'quickPaste', 'quickMemo', 'snippetKey', 'phraseOn', 'trimMemory', 'backupDiskOk', 'updateCheck']) if (typeof saved[key] === 'boolean') data[key] = saved[key];
+      for (const key of ['pinned', 'maximized', 'drawer', 'floating', 'quickPaste', 'quickMemo', 'snippetKey', 'phraseOn', 'trimMemory', 'backupDiskOk', 'updateCheck', 'launcherAsked']) if (typeof saved[key] === 'boolean') data[key] = saved[key];
       if (isRect(saved.floatBounds)) data.floatBounds = saved.floatBounds;
       if (saved.keys && typeof saved.keys === 'object') {
         data.keys = {};

@@ -27,7 +27,11 @@ const TABS = [
   { id: 'storage', label: '저장·백업', hint: '저장 폴더, 자동 백업' },
 ];
 // 다른 곳에서 '설정의 ○○'를 열 때 쓰는 이름 → 분류
-const PART_TAB = { screen: 'screen', quick: 'quick', snippets: 'quick', memo: 'quick', keys: 'keys', help: 'keys', reminders: 'calendar', calendars: 'calendar', messenger: 'messenger', ai: 'ai', backup: 'storage', storage: 'storage' };
+const timetableSummary = (tt) => {
+  const n = Object.keys(tt?.cells ?? {}).length;
+  return n ? `${n}칸 · 수업 전 알림 ${tt.alert ? `${tt.alertBefore}분 전` : '끔'}` : '비어 있음';
+};
+const PART_TAB = { launchers: 'screen', about: 'screen', timetable: 'calendar', screen: 'screen', quick: 'quick', snippets: 'quick', memo: 'quick', keys: 'keys', help: 'keys', reminders: 'calendar', calendars: 'calendar', messenger: 'messenger', ai: 'ai', backup: 'storage', storage: 'storage' };
 let lastTab = 'screen'; // 다시 열면 지난번 분류로
 
 function AiKey({ ai, onSet, onClear, onOpenPage }) {
@@ -362,7 +366,7 @@ function KeysPage({ state, onShortcut, onPauseShortcuts, onAppKey, onResetAppKey
   );
 }
 
-export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onPinned, onAutoStart, onTrimMemory, onQuickPaste, onQuickMemo, onSnippetKey, onReminders, onTestReminder, onShortcut, onPauseShortcuts, onAppKey, onResetAppKeys, phrase, backup, messenger, focus, onLayout, onNextDisplay, onZoom, onResetPanes, onSetAiKey, onClearAiKey, onOpenAiKeyPage, calendar, about }) {
+export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onPinned, onAutoStart, onTrimMemory, onQuickPaste, onQuickMemo, onSnippetKey, onReminders, onTestReminder, onShortcut, onPauseShortcuts, onAppKey, onResetAppKeys, phrase, backup, messenger, focus, onLayout, onNextDisplay, onZoom, onResetPanes, onSetAiKey, onClearAiKey, onOpenAiKeyPage, calendar, about, launcher }) {
   const ref = useRef(null);
   const page = useRef(null);
   const tabRefs = useRef({});
@@ -481,6 +485,16 @@ export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onP
                   {state.autoStart.on && <p className="quiet">담벼락 폴더를 옮기면 여기서 다시 켜 주세요.</p>}
                 </>
               ))}
+              {state.launchers && item('launchers', '바로 가기', state.launchers.available ? ([state.launchers.desktop && '바탕화면', state.launchers.startMenu && '시작 메뉴'].filter(Boolean).join(' · ') || '없음') : '이 PC에서는 쓸 수 없음', (
+                <>
+                  <p>바탕화면이나 시작 메뉴에 담벼락 바로 가기를 만들어, 폴더를 찾지 않고 바로 켭니다.</p>
+                  <div className="actions">
+                    <button type="button" disabled={!state.launchers.available || state.launchers.desktop} onClick={() => launcher?.make('desktop')}>{state.launchers.desktop ? '바탕화면에 있음' : '바탕화면에 만들기'}</button>
+                    <button type="button" disabled={!state.launchers.available || state.launchers.startMenu} onClick={() => launcher?.make('startMenu')}>{state.launchers.startMenu ? '시작 메뉴에 있음' : '시작 메뉴에 만들기'}</button>
+                  </div>
+                  <p className="quiet">담벼락 폴더를 옮겼으면 다시 눌러 새 위치로 고칩니다.</p>
+                </>
+              ))}
               {item('memory', '메모리', onOff(state.trimMemory, state.trimAvailable), (
                 <>
                   <label className="check">
@@ -498,10 +512,15 @@ export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onP
                     새 버전이 나오면 알려 주기(하루에 한 번 깃허브의 공개 저장소를 확인)
                   </label>
                   <div className="actions">
+                    {state.update && !state.install?.why && <button type="button" className="primary" disabled={['download', 'extract'].includes(state.install?.phase)} onClick={() => about?.install()}>지금 바꾸기</button>}
                     <button type="button" onClick={() => about?.checkNow()}>지금 확인</button>
                     <button type="button" className="link" onClick={() => about?.open()}>받는 곳 열기</button>
                   </div>
-                  <p className="quiet">새 버전은 zip을 받아 담벼락 폴더를 새것으로 바꾸면 됩니다. 기록(문서\담벼락기록)과 설정은 그대로 남습니다.</p>
+                  {state.install?.why ? (
+                    <p className="quiet">{state.install.why} 새 버전은 zip을 받아 담벼락 폴더를 새것으로 바꾸면 됩니다. 기록(문서\담벼락기록)과 설정은 그대로 남습니다.</p>
+                  ) : (
+                    <p className="quiet">새 버전이 나오면 ‘지금 바꾸기’로 받아서 바꾸고 다시 켭니다. 기록(문서\담벼락기록)과 설정은 그대로 남습니다.</p>
+                  )}
                 </>
               ), state.update ? 'bad' : '')}
             </>
@@ -561,6 +580,15 @@ export default function Settings({ state, onClose, onChooseRoot, onOpenRoot, onP
             <>
               {item('reminders', '일정 알림', state.reminders?.on ? `켜짐 · ${state.reminders.lead}분 전` : '꺼짐', (
                 <ReminderSettings value={state.reminders} onChange={onReminders} onTest={onTestReminder} />
+              ))}
+              {calendar && item('timetable', '내 시간표', timetableSummary(state.timetable), (
+                <>
+                  <p>월~금 교시마다 반·과목을 적어 두면 담벼락 위쪽에 지금·다음 수업이 보이고, 수업 전에 알려 줄 수도 있습니다.</p>
+                  <div className="actions">
+                    <button type="button" onClick={() => calendar.call('openTimetable')}>시간표 열기</button>
+                  </div>
+                  <p className="quiet">왼쪽 책등의 ‘시간표’로도 엽니다. 시간표는 저장 폴더에 있어 같은 기록 폴더를 쓰는 다른 PC에서도 같습니다.</p>
+                </>
               ))}
               {calendar && item('school', '학사일정', '엑셀 달력 양식 만들기 · 넣기', <SchoolYearSettings call={calendar.call} say={calendar.say} />)}
               {calendar && item('duty', '당번', '배정하기 · 내 당번 넣기', <DutySettings call={calendar.call} say={calendar.say} />)}

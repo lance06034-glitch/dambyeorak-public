@@ -790,3 +790,36 @@ td.num .cell-editor.editing { text-align: right; }
 .export-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: grid; gap: 2px; padding: 6px; min-width: 220px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15); }
 .export-menu button { text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 6px; }
 .export-menu button:hover { background: var(--hover); }
+
+/* 위쪽 '지금 수업' 한 줄(시간표 창에서 켜고 끔, 누르면 시간표 창) */
+.bar .class-now { flex: 0 1 auto; min-width: 0; margin-right: auto; padding: 2px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; border-radius: 999px; border-color: transparent; background: var(--event-bg); color: var(--event-ink); -webkit-app-region: no-drag; }
+.bar .class-now.in-class { background: var(--soon-bg); color: var(--soon-ink); }
+
+/* 내 시간표 창 */
+.tt-loading { padding: 16px; }
+.tt-scroll { padding-bottom: 14px; }
+.tt-grid { width: 100%; min-width: 480px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.tt-grid th, .tt-grid td { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 0; }
+.tt-grid tr > :last-child { border-right: 0; }
+.tt-grid tbody tr:last-child > * { border-bottom: 0; }
+.tt-grid thead th { height: 32px; background: var(--wall); font-weight: 600; }
+.tt-grid .tt-corner { width: 104px; }
+.tt-grid thead th.today { background: var(--event-bg); color: var(--event-ink); }
+.tt-today { margin-left: 6px; font-size: 11px; font-weight: 500; }
+.tt-grid .tt-period { padding: 4px 8px; text-align: left; background: var(--wall); font-weight: 400; }
+.tt-period b { display: block; font-size: 13px; font-weight: 600; }
+.tt-time { font-size: 11px; color: var(--sub); font-variant-numeric: tabular-nums; }
+.tt-times { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
+.tt-times input { width: 100%; box-sizing: border-box; font-size: 11px; padding: 1px 2px; }
+.tt-grid td input { display: block; width: 100%; min-height: 42px; box-sizing: border-box; border: 0; border-radius: 0; background: transparent; padding: 4px 8px; font-size: 14px; text-align: center; color: var(--ink); }
+.tt-grid td input:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--panel); }
+.tt-grid td.today { background: color-mix(in srgb, var(--event-bg) 45%, var(--panel)); }
+.tt-grid td.now { background: var(--soon-bg); }
+.tt-grid td.now input { color: var(--soon-ink); font-weight: 600; }
+.tt-grid tr.now .tt-period { box-shadow: inset 4px 0 0 var(--soon-ink); }
+.tt-rows { display: flex; gap: 8px; margin-top: 8px; }
+.tt-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+.tt-foot select { margin: 0 4px; }
+.tt-foot .quiet { font-size: 12px; }
+.table-status button.link { margin-left: 8px; font-size: 12px; }
+.update-banner progress { width: 140px; height: 10px; flex: none; }
