@@ -241,7 +241,13 @@ function createDepts(root, writeAtomic) {
     return { sender, dept: people.find((p) => p.name === sender)?.dept ?? null, auto: typeof from !== 'string', term, people, recent };
   }
 
-  return { list, saveTerm, removeTerm, who, learn, forget, senders };
+  // 명단·고른 이름 파일이 바뀌었는지 알아볼 표(글 목록이 앞서 찾은 보낸 사람을 다시 써도 되는지 볼 때)
+  async function stamp() {
+    const one = (f) => fs.stat(f).then((s) => `${s.mtimeMs}:${s.size}`, () => '-');
+    return (await Promise.all([one(file), one(knownFile)])).join('|');
+  }
+
+  return { list, saveTerm, removeTerm, who, learn, forget, senders, stamp };
 }
 
 module.exports = { createDepts, parseRoster, findSender, guessSender, termFor };

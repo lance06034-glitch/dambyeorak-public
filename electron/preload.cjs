@@ -38,6 +38,7 @@ api.filePath = (file) => {
 };
 
 api.onChanged = subscribe('changed');
+api.onInstallProgress = subscribe('install-progress');
 api.onQuickSaved = subscribe('quick-saved');
 api.onDockHint = subscribe('dock-hint');
 api.onShowDate = subscribe('show-date');

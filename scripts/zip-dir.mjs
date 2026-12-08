@@ -14,13 +14,15 @@ function* walk(dir, rel = '') {
 }
 
 // dir 안의 것을 zip 안 top 폴더 아래에 넣는다. { count, raw } 를 돌려준다.
-export function zipDir(dir, zipFile, top) {
+// include(rel): dir 안 상대 경로('resources/app/package.json' 꼴)를 받아 넣을지 정한다(없으면 모두).
+export function zipDir(dir, zipFile, top, { include = () => true } = {}) {
   const fd = fs.openSync(zipFile, 'w');
   const central = [];
   let offset = 0;
   let count = 0;
   let raw = 0;
   for (const { full, name } of walk(dir, top)) {
+    if (!include(name.slice(top.length + 1))) continue;
     const data = fs.readFileSync(full);
     const { mtime } = fs.statSync(full);
     const time = (mtime.getHours() << 11) | (mtime.getMinutes() << 5) | Math.floor(mtime.getSeconds() / 2);

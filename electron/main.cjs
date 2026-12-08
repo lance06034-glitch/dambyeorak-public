@@ -373,25 +373,43 @@ function startDaily() {
 }
 
 // ---- 새 버전 알림: 공개 저장소의 최신 Releases 버전과 견준다(보내는 것은 없고 읽기만, 실패하면 조용히 넘어감)
+// 먼저 최신 릴리스의 latest.json을 읽고(횟수 제한 없음), 없거나 읽지 못하면 GitHub API로 본다.
 // 시험할 때만 WALL_UPDATE_API로 127.0.0.1의 가짜 서버를 쓸 수 있다(그때만 그 서버에서 받는 것을 허용).
 const LOCAL_UPDATE = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.WALL_UPDATE_API ?? '');
 const RELEASES_API = LOCAL_UPDATE ? process.env.WALL_UPDATE_API : 'https://api.github.com/repos/lance06034-glitch/dambyeorak-public/releases/latest';
+const LATEST_JSON = LOCAL_UPDATE ? new URL('latest.json', process.env.WALL_UPDATE_API).href : updater.LATEST_URL;
+const DOWNLOAD_BASE = LOCAL_UPDATE ? new URL('download/', process.env.WALL_UPDATE_API).href : updater.DOWNLOAD_PREFIX;
 const RELEASES_PAGE = 'https://github.com/lance06034-glitch/dambyeorak-public/releases/latest';
-let updateInfo = null; // { version, url, asset: { name, url, size, sha256 } | null }
+let updateInfo = null; // { version, url, asset: { name, url, size, sha256 } | null, app: { …, electron } | null }
 function newerVersion(a, b) {
   const pa = String(a).split('.').map(Number);
   const pb = String(b).split('.').map(Number);
   for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
   return false;
 }
+async function latestRelease() {
+  try {
+    const res = await fetch(LATEST_JSON, { redirect: 'follow', headers: { 'user-agent': 'dambyeorak' }, signal: AbortSignal.timeout(15000) });
+    if (res.ok && updater.okFinalUrl(res.url || LATEST_JSON, LOCAL_UPDATE)) {
+      const text = await res.text();
+      const info = text.length < 65536 ? updater.parseLatest(JSON.parse(text), { base: DOWNLOAD_BASE }) : null;
+      if (info) return info;
+    }
+  } catch {
+    // latest.json이 없는 옛 릴리스이거나 못 읽으면 API로 본다.
+  }
+  const res = await fetch(RELEASES_API, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dambyeorak' }, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) return null;
+  const release = await res.json();
+  const version = String(release?.tag_name ?? '').replace(/^v/, '');
+  return /^\d+\.\d+\.\d+$/.test(version) ? { version, asset: updater.pickAsset(release, version, { allowLocal: LOCAL_UPDATE }), app: null } : null;
+}
 async function checkUpdate({ force = false } = {}) {
   if (!force && settings.get().updateCheck === false) return updateInfo;
   try {
-    const res = await fetch(RELEASES_API, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dambyeorak' }, signal: AbortSignal.timeout(15000) });
-    if (!res.ok) return updateInfo;
-    const release = await res.json();
-    const version = String(release?.tag_name ?? '').replace(/^v/, '');
-    const next = /^\d+\.\d+\.\d+$/.test(version) && newerVersion(version, app.getVersion()) ? { version, url: RELEASES_PAGE, asset: updater.pickAsset(release, version, { allowLocal: LOCAL_UPDATE }) } : null;
+    const latest = await latestRelease();
+    if (!latest) return updateInfo;
+    const next = newerVersion(latest.version, app.getVersion()) ? { version: latest.version, url: RELEASES_PAGE, asset: latest.asset, app: latest.app } : null;
     if (JSON.stringify(next) !== JSON.stringify(updateInfo)) { updateInfo = next; notifyChanged(); }
   } catch {
     // 인터넷이 없거나 학교망에서 막혀도 그냥 넘어간다.
@@ -401,7 +419,7 @@ async function checkUpdate({ force = false } = {}) {
 
 // ---- 새 버전 자동 설치: 받기 → 풀기·확인 → 담벼락을 끄면 도우미가 파일을 바꾸고 다시 켠다.
 let install = { phase: 'idle', percent: 0, message: '' }; // idle | download | extract | ready | error
-let pendingUpdate = null; // { src, keep, version, relaunch } 끌 때 바꿀 것
+let pendingUpdate = null; // { src, keep, version, relaunch, appOnly } 끌 때 바꿀 것
 let updateDone = null; // 다시 켠 뒤 보여 줄 결과 { ok, version, message }
 let folderWritable = null;
 const updateStage = () => path.join(app.getPath('temp'), 'dambyeorak-update');
@@ -410,6 +428,10 @@ function setInstall(next) {
   install = next;
   notifyChanged();
 }
+// 받는 중 몇 %인지는 화면 전체를 다시 읽지 않고 그 값만 보낸다.
+function sendInstallProgress() {
+  for (const w of windows()) w.webContents.send('install-progress', { ...install, why: null });
+}
 // 자동으로 바꿀 수 없는 까닭(없으면 null)
 function installWhy() {
   if (process.platform !== 'win32') return '윈도우에서만 자동으로 바꿀 수 있습니다.';
@@ -417,7 +439,7 @@ function installWhy() {
   if (path.basename(process.execPath).toLowerCase() !== updater.EXE.toLowerCase()) return '실행 파일 이름이 바뀌어 있어 자동으로 바꿀 수 없습니다.';
   folderWritable ??= updater.writable(path.dirname(process.execPath));
   if (!folderWritable) return '담벼락 폴더가 Program Files처럼 쓸 수 없는 곳에 있어 자동으로 바꿀 수 없습니다.';
-  if (updateInfo && !updateInfo.asset) return '이 버전에는 받을 zip 파일이 없습니다.';
+  if (updateInfo && !updater.packagesFor(updateInfo, process.versions.electron).length) return '이 버전에는 받을 zip 파일이 없습니다.';
   return null;
 }
 async function installUpdate() {
@@ -431,26 +453,43 @@ async function installUpdate() {
   const why = installWhy();
   if (why) throw new Error(why);
   const stage = updateStage();
-  const zip = path.join(stage, info.asset.name);
+  // Electron이 같으면 앱 부분만(몇 MB) 받고, 없거나 실패하면 전체(약 140MB)를 받는다.
+  const picks = updater.packagesFor(info, process.versions.electron);
   setInstall({ phase: 'download', percent: 0, message: '' });
   try {
-    await fs.promises.rm(stage, { recursive: true, force: true });
-    await fs.promises.mkdir(stage, { recursive: true });
-    let shown = 0;
-    await updater.download({
-      ...info.asset,
-      file: zip,
-      allowLocal: LOCAL_UPDATE,
-      onProgress: (p) => {
-        const pc = Math.floor(p * 100);
-        if (pc >= shown + 2) { shown = pc; install = { ...install, percent: pc }; notifyChanged(); }
-      },
-    });
-    setInstall({ phase: 'extract', percent: 100, message: '' });
-    await updater.extract(zip, path.join(stage, '새 버전'));
-    const src = updater.checkExtracted(path.join(stage, '새 버전'), info.version);
-    await fs.promises.rm(zip, { force: true });
-    pendingUpdate = { src, keep: path.join(stage, '이전'), version: info.version, relaunch: false };
+    let lastErr = null;
+    for (const pick of picks) {
+      try {
+        await fs.promises.rm(stage, { recursive: true, force: true });
+        await fs.promises.mkdir(stage, { recursive: true });
+        const zip = path.join(stage, pick.name);
+        let shown = 0;
+        install = { phase: 'download', percent: 0, message: '' };
+        sendInstallProgress();
+        await updater.download({
+          url: pick.url,
+          size: pick.size,
+          sha256: pick.sha256,
+          file: zip,
+          allowLocal: LOCAL_UPDATE,
+          onProgress: (p) => {
+            const pc = Math.floor(p * 100);
+            if (pc >= shown + 2) { shown = pc; install = { ...install, percent: pc }; sendInstallProgress(); }
+          },
+        });
+        setInstall({ phase: 'extract', percent: 100, message: '' });
+        await updater.extract(zip, path.join(stage, '새 버전'));
+        const src = updater.checkExtracted(path.join(stage, '새 버전'), info.version, { appOnly: pick.appOnly });
+        await fs.promises.rm(zip, { force: true });
+        pendingUpdate = { src, keep: path.join(stage, '이전'), version: info.version, relaunch: false, appOnly: pick.appOnly };
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        console.error('[update]', pick.name, err?.message);
+      }
+    }
+    if (lastErr) throw lastErr;
     setInstall({ phase: 'ready', percent: 100, message: '' });
   } catch (err) {
     pendingUpdate = null;
@@ -471,8 +510,9 @@ function launchUpdateHelper() {
   pendingUpdate = null;
   try {
     updater.launchHelper(
-      { pid: process.pid, src: p.src, dst: path.dirname(process.execPath), keep: p.keep, result: updateResultFile(), version: p.version, from: app.getVersion(), relaunch: p.relaunch, args: process.argv.slice(1) },
-      { runner: path.join(p.src, updater.EXE), stage: updateStage(), log: path.join(app.getPath('userData'), 'update-log.txt') },
+      { pid: process.pid, src: p.src, dst: path.dirname(process.execPath), keep: p.keep, result: updateResultFile(), version: p.version, from: app.getVersion(), relaunch: p.relaunch, args: process.argv.slice(1), appOnly: p.appOnly },
+      // 앱 부분만 받았으면 새 exe가 없으므로 지금 담벼락.exe로 도우미를 돌린다.
+      { runner: p.appOnly ? process.execPath : path.join(p.src, updater.EXE), stage: updateStage(), log: path.join(app.getPath('userData'), 'update-log.txt') },
     );
   } catch (err) {
     console.error('[update]', err);

@@ -1,7 +1,7 @@
 {
   "name": "dambyeorak",
   "productName": "담벼락",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "바탕화면 담벼락과 달력",
   "main": "electron/main.cjs",

@@ -156,10 +156,13 @@ export default function App() {
       if (s.ok) setSettings(s.value);
     };
     refreshState();
-    return board.onChanged(() => {
+    // 새 버전을 받는 동안의 %는 그 값만 바꾼다(기록 목록을 다시 읽지 않음).
+    const offProgress = board.onInstallProgress?.((p) => setSettings((s) => (s ? { ...s, install: { ...p, why: s.install?.why ?? null } } : s)));
+    const offChanged = board.onChanged(() => {
       reload();
       refreshState();
     });
+    return () => { offChanged(); offProgress?.(); };
   }, [reload]);
 
   useEffect(() => {

@@ -211,3 +211,40 @@ test('AI 요약은 원문과 따로 저장되고, 직접 고친 요약이 먼저
   await store.archiveNote(note.id);
   await assert.rejects(store.saveAi(note.id, text, { headline: 'x', points: ['y'], model: 'm' }), { code: 'ENOENT' });
 });
+
+test('글 목록은 바뀐 글만 다시 읽고, 고친 글·메타·일정·명단은 바로 따라간다', async (t) => {
+  const { dir, store } = await setup(t);
+  const a = await store.createNote({ date: '2026-12-01', text: '회의 안내\n12월 15일 15시 학년 협의회\n홍길동 드림' });
+  const b = await store.createNote({ date: '2026-12-02', text: '두 번째 글' });
+  const first = await store.listNotes(2026, 12);
+  assert.deepEqual(first.map((n) => n.id), [a.id, b.id]);
+  assert.equal(first[0].found, 1);
+  assert.deepEqual([first[0].sender, first[0].dept], ['홍길동', null]); // 명단이 없으면 부서는 모름
+  // 두 번 읽어도 같고, 돌려준 것을 고쳐도 다음 목록에 묻어나지 않는다.
+  first[0].title = '바꿔 봄';
+  first[0].points.push('x');
+  const again = await store.listNotes(2026, 12);
+  assert.equal(again[0].title, a.title);
+  assert.deepEqual(again[0].points, []);
+  // 탐색기에서 글을 고치면(크기·시각이 바뀜) 글에서 찾은 날짜가 따라 바뀐다.
+  assert.equal(again[1].found, 0);
+  await fs.writeFile(path.join(dir, ...b.id.split('/')), '두 번째 글\n12월 20일 14시 교과 협의회가 있습니다');
+  assert.equal((await store.listNotes(2026, 12))[1].found, 1);
+  // 메타(제목)를 고치면 따라간다.
+  await store.updateNote(b.id, { title: '새 제목' });
+  assert.equal((await store.listNotes(2026, 12))[1].title, '새 제목');
+  // 그 글에서 일정을 넣으면 찾은 날짜 수가 줄고, 지우면 돌아온다.
+  const ev = await store.addEvent({ date: '2026-12-15', time: '15:00', title: '학년 협의회', noteId: a.id });
+  assert.equal((await store.listNotes(2026, 12))[0].found, 0);
+  await store.removeEvent(ev.id);
+  assert.equal((await store.listNotes(2026, 12))[0].found, 1);
+  // 학기 명단이 생기면 보낸 사람·부서가 붙는다.
+  await store.depts.saveTerm({ name: '2학기', start: '2026-08-16', roster: '교무부: 홍길동' });
+  const withDept = await store.listNotes(2026, 12);
+  assert.deepEqual([withDept[0].sender, withDept[0].dept], ['홍길동', '교무부']);
+  // 지운 글은 목록에서 빠진다.
+  await fs.rm(path.join(dir, ...b.id.split('/')));
+  assert.deepEqual((await store.listNotes(2026, 12)).map((n) => n.id), [a.id]);
+  await fs.rm(path.join(dir, '2026', '12'), { recursive: true });
+  assert.deepEqual(await store.listNotes(2026, 12), []);
+});

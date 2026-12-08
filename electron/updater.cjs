@@ -10,10 +10,44 @@ const { spawn, execFile } = require('node:child_process');
 
 const EXE = '담벼락.exe';
 const TOP = '담벼락'; // zip 안 맨 위 폴더
-const ASSET_RE = /^dambyeorak-windows-x64-v(\d+\.\d+\.\d+)\.zip$/;
+const ASSET_RE = /^dambyeorak-windows-x64-v(\d+\.\d+\.\d+)\.zip$/; // 전체(Electron 포함, 약 140MB)
+const APP_ASSET_RE = /^dambyeorak-app-update-v(\d+\.\d+\.\d+)\.zip$/; // 앱 부분만(resources\app, 몇 MB)
 const DOWNLOAD_PREFIX = 'https://github.com/lance06034-glitch/dambyeorak-public/releases/download/';
+// 최신 릴리스의 버전 정보 파일. GitHub API(같은 인터넷 주소에서 한 시간에 60번)가 아니라 횟수 제한이 없다.
+const LATEST_URL = 'https://github.com/lance06034-glitch/dambyeorak-public/releases/latest/download/latest.json';
 const FINAL_HOST = /^(github\.com|([a-z0-9-]+\.)*githubusercontent\.com)$/;
 const LOCAL = /^http:\/\/127\.0\.0\.1:\d+\//; // 시험용 가짜 서버(WALL_UPDATE_API를 127.0.0.1로 준 때만)
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
+const MB = 1024 * 1024;
+
+// latest.json(scripts/pack.mjs가 만듦)을 읽는다. 맞지 않는 곳이 있으면 null(그때는 GitHub API로 본다).
+// { version, electron, full: { name, size, sha256 }, app: { name, size, sha256 } }
+function parseLatest(data, { base = DOWNLOAD_PREFIX } = {}) {
+  const version = String(data?.version ?? '');
+  if (!VERSION_RE.test(version)) return null;
+  const file = (f, re, min) => {
+    const m = re.exec(String(f?.name ?? ''));
+    if (!m || m[1] !== version) return null;
+    const size = Number(f.size);
+    if (!Number.isSafeInteger(size) || size < min || size > 1024 * MB) return null;
+    const sha256 = String(f.sha256 ?? '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+    return { name: f.name, url: `${base}v${version}/${f.name}`, size, sha256 };
+  };
+  const asset = file(data.full, ASSET_RE, MB);
+  if (!asset) return null;
+  const app = file(data.app, APP_ASSET_RE, 64 * 1024);
+  const electron = String(data.electron ?? '');
+  return { version, asset, app: app && VERSION_RE.test(electron) ? { ...app, electron } : null };
+}
+
+// 받을 순서: Electron이 같으면 앱 부분만 먼저, 안 되면 전체. [{ name, url, size, sha256, appOnly }]
+function packagesFor(info, electronVersion) {
+  const out = [];
+  if (info?.app && info.app.electron === electronVersion) out.push({ ...info.app, appOnly: true });
+  if (info?.asset) out.push({ ...info.asset, appOnly: false });
+  return out;
+}
 
 // GitHub API의 releases/latest 응답에서 그 버전의 zip을 고른다.
 function pickAsset(release, version, { allowLocal = false } = {}) {
@@ -100,9 +134,17 @@ async function extract(zip, dir, run = runPowerShell) {
 }
 
 // 푼 것이 담벼락 그 버전인지 본다. 맞으면 새 담벼락 폴더 경로를 돌려준다.
-function checkExtracted(dir, version) {
+// appOnly: 앱 부분만 받은 것(담벼락.exe 없이 resources\app만)
+function checkExtracted(dir, version, { appOnly = false } = {}) {
   const top = path.join(dir, TOP);
-  if (!fs.existsSync(path.join(top, EXE))) throw new Error('받은 파일 안에 담벼락.exe가 없습니다.');
+  if (!appOnly && !fs.existsSync(path.join(top, EXE))) throw new Error('받은 파일 안에 담벼락.exe가 없습니다.');
+  if (appOnly) {
+    if (!fs.existsSync(path.join(top, 'resources', 'app', 'electron', 'main.cjs'))) throw new Error('받은 파일 안에 담벼락 앱이 없습니다.');
+    // 앱 부분만 바꿀 때는 resources와 읽어보기만 바꾼다(돌고 있는 담벼락.exe 등 Electron 파일은 건드리지 않는다).
+    const extra = fs.readdirSync(top).filter((n) => n !== 'resources' && !/\.txt$/i.test(n));
+    if (extra.length) throw new Error('받은 파일이 앱 부분만이 아닙니다.');
+    if (fs.readdirSync(path.join(top, 'resources')).some((n) => n !== 'app')) throw new Error('받은 파일이 앱 부분만이 아닙니다.');
+  }
   let pkg = null;
   try { pkg = JSON.parse(fs.readFileSync(path.join(top, 'resources', 'app', 'package.json'), 'utf8')); } catch { /* 아래에서 */ }
   if (pkg?.version !== version) throw new Error(`받은 파일의 버전(${pkg?.version ?? '알 수 없음'})이 ${version}이 아닙니다.`);
@@ -123,8 +165,11 @@ function writable(dir) {
 
 // 담벼락이 꺼진 뒤 돌릴 도우미. 지금 폴더를 keep에 남겨 두고, 새 파일을 덮어쓰고(resources는 그대로 맞춤),
 // 실패하면 남겨 둔 것으로 되돌린다. 결과는 result 파일에 적고, relaunch면 다시 켠다.
-function helperScript({ pid, src, dst, keep, result, version, from, relaunch, args = [], marker = null }) {
+// appOnly: 앱 부분만 바꾸는 것(Electron 파일은 그대로라 resources만 남겨 두고 되돌린다)
+function helperScript({ pid, src, dst, keep, result, version, from, relaunch, args = [], marker = null, appOnly = false }) {
   const argList = args.filter((a) => typeof a === 'string' && a.startsWith('--') && !a.includes('"')).map((a) => psQuote(`"${a}"`));
+  const backup = appOnly ? "(Join-Path $dst 'resources') (Join-Path $keep 'resources')" : '$dst $keep';
+  const restore = appOnly ? "(Join-Path $keep 'resources') (Join-Path $dst 'resources')" : '$keep $dst';
   return [
     "$ErrorActionPreference = 'Stop'",
     "$ProgressPreference = 'SilentlyContinue'",
@@ -146,18 +191,20 @@ function helperScript({ pid, src, dst, keep, result, version, from, relaunch, ar
     "  return $LASTEXITCODE",
     "}",
     "Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue", // 다시 켜는 담벼락은 앱으로 켜져야 한다
+    // 이 도우미를 돌리는 담벼락.exe(Node로 돈다). 앱 부분만 바꿀 때는 담벼락 폴더의 것이라 '아직 켜져 있음'에서 뺀다.
+    "$helperPid = 0; [void][int]::TryParse([string]$env:DAMBYEORAK_HELPER_PID, [ref]$helperPid)",
     "$backedUp = $false",
     "try {",
     "  for ($i = 0; $i -lt 180; $i++) { if (-not (Get-Process -Id $appPid -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }",
     "  $prefix = ($dst.TrimEnd('\\') + '\\').ToLower()",
     "  $busy = @()",
     "  for ($i = 0; $i -lt 60; $i++) {",
-    "    $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.ToLower().StartsWith($prefix) })",
+    "    $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $helperPid -and $_.Path -and $_.Path.ToLower().StartsWith($prefix) })",
     "    if ($busy.Count -eq 0) { break }",
     "    Start-Sleep -Milliseconds 500",
     "  }",
     "  if ($busy.Count -gt 0) { throw '담벼락이 아직 꺼지지 않아 바꾸지 못했습니다.' }",
-    "  if ((Copy-Tree $dst $keep @('/MIR')) -ge 8) { throw '지금 담벼락을 따로 남겨 두지 못해 바꾸지 않았습니다.' }",
+    `  if ((Copy-Tree ${backup} @('/MIR')) -ge 8) { throw '지금 담벼락을 따로 남겨 두지 못해 바꾸지 않았습니다.' }`,
     "  $backedUp = $true",
     "  $code = Copy-Tree $src $dst @('/E', '/XD', (Join-Path $src 'resources'))",
     "  if ($code -lt 8) { $code = Copy-Tree (Join-Path $src 'resources') (Join-Path $dst 'resources') @('/MIR') }",
@@ -165,7 +212,7 @@ function helperScript({ pid, src, dst, keep, result, version, from, relaunch, ar
     "  Save-Result $true ''",
     "} catch {",
     "  $msg = $_.Exception.Message",
-    "  if ($backedUp) { Copy-Tree $keep $dst @('/MIR') | Out-Null }",
+    `  if ($backedUp) { Copy-Tree ${restore} @('/MIR') | Out-Null }`,
     "  Save-Result $false $msg",
     "}",
     relaunch ? "if (Test-Path -LiteralPath $exe) { if ($argList.Count) { Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $dst } else { Start-Process -FilePath $exe -WorkingDirectory $dst } }" : '',
@@ -175,11 +222,12 @@ function helperScript({ pid, src, dst, keep, result, version, from, relaunch, ar
 // 도우미를 담벼락과 따로 띄운다(담벼락이 꺼져도 계속 돈다).
 // PowerShell을 바로 따로 띄우면 콘솔이 없어 시작하자마자 끝나 버리므로, 새 버전의 담벼락.exe(임시 폴더에 푼 것)를
 // Node로 돌려(ELECTRON_RUN_AS_NODE) 그 안에서 PowerShell을 기다리며 돌린다. 담벼락 폴더 밖에서 돌아 파일을 잠그지 않는다.
+// 앱 부분만 바꿀 때는 받은 것에 exe가 없으므로 지금 담벼락.exe를 Node로 돌린다(exe는 바꾸지 않으니 잠겨도 괜찮다).
 const APPLY_JS = `// 담벼락 새 버전으로 바꾸는 도우미. 새 버전의 담벼락.exe가 Node로 돌린다(updater.cjs가 만듦).
 const fs = require('fs');
 const { execFileSync, spawn } = require('child_process');
 const job = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const env = { ...process.env };
+const env = { ...process.env, DAMBYEORAK_HELPER_PID: String(process.pid) };
 delete env.ELECTRON_RUN_AS_NODE; // 다시 켜는 담벼락은 앱으로 켜져야 한다
 const note = (text) => { try { fs.appendFileSync(job.log, new Date().toISOString() + ' ' + text + '\\n'); } catch {} };
 note('start ' + job.from + ' -> ' + job.version);
@@ -199,7 +247,7 @@ if (!fs.existsSync(job.marker)) {
 }
 `;
 
-// runner: 새 버전의 담벼락.exe(임시 폴더), stage: 도우미 파일을 둘 임시 폴더, log: 도우미 기록 파일
+// runner: 도우미를 돌릴 담벼락.exe(전체면 임시 폴더의 새것, 앱 부분만이면 지금 것), stage: 도우미 파일을 둘 임시 폴더, log: 도우미 기록 파일
 function launchHelper(options, { runner, stage, log }, spawnImpl = spawn) {
   const js = path.join(stage, 'apply-update.cjs');
   const jobFile = path.join(stage, 'apply-update.json');
@@ -239,4 +287,4 @@ function readResult(file, currentVersion) {
   }
 }
 
-module.exports = { pickAsset, okFinalUrl, download, extract, checkExtracted, writable, helperScript, launchHelper, readResult, runPowerShell, psQuote, EXE, TOP };
+module.exports = { pickAsset, parseLatest, packagesFor, okFinalUrl, download, extract, checkExtracted, writable, helperScript, launchHelper, readResult, runPowerShell, psQuote, EXE, TOP, LATEST_URL, DOWNLOAD_PREFIX };

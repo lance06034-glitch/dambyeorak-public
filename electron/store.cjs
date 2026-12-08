@@ -323,9 +323,11 @@ function createStore(rootDir) {
 
   // 아직 넣지도, 무시하지도 않은 날짜 수
   async function countFound(id, date, text, meta, events) {
-    const skip = new Set(dismissedOf(meta));
-    const added = events.filter((e) => e.noteId === id);
-    return (await findDates(text, date)).filter((f) => !skip.has(f.key) && !added.some((e) => e.date === f.date && (!f.time || e.time === f.time))).length;
+    return countLeft(await findDates(text, date), new Set(dismissedOf(meta)), events.filter((e) => e.noteId === id));
+  }
+  // dates: 글에서 찾은 날짜, skip: 넣지 않겠다고 한 것, added: 이 글에서 넣은 일정
+  function countLeft(dates, skip, added) {
+    return dates.filter((f) => !skip.has(f.key) && !added.some((e) => e.date === f.date && (!f.time || e.time === f.time))).length;
   }
 
   async function saveAi(id, text, { headline, points, model }) {
@@ -535,19 +537,46 @@ function createStore(rootDir) {
     };
   }
 
+  // 글 목록을 다시 읽을 때(폴더가 바뀔 때마다) 바뀌지 않은 글은 앞서 읽은 것을 쓴다.
+  // 글 파일·메타 파일의 고친 시각과 크기, 부서 명단 표가 그대로면 같은 글로 본다. 찾은 날짜 수만 일정에 맞춰 다시 센다.
+  const noteMemo = new Map(); // id → { sig, item, dates, skip }
+  const sigOf = (st) => (st ? `${st.mtimeMs}:${st.size}` : '-');
+  const statOrNull = (p) => fs.stat(p).catch(() => null);
+  // 찾은 날짜 셈에만 쓰는 일정(밖으로 내주지 않으므로 같이 써도 된다). 일정 파일이 바뀔 때만 다시 읽는다.
+  let eventsMemo = null; // { sig, events: Promise<Map noteId → 일정[]> }
+  async function eventsByNote() {
+    const sig = sigOf(await statOrNull(path.join(root, DATA_DIR, EVENTS_FILE)));
+    if (eventsMemo?.sig !== sig) {
+      eventsMemo = {
+        sig,
+        events: listEvents().then((list) => {
+          const by = new Map();
+          for (const e of list) if (e.noteId) by.set(e.noteId, [...(by.get(e.noteId) ?? []), e]);
+          return by;
+        }, () => new Map()),
+      };
+    }
+    return eventsMemo.events;
+  }
+
   // 한 달 치 기록 목록. 탐색기나 드라이브에서 직접 넣은 .md 파일도 함께 보인다.
   async function listNotes(year, month) {
     const y = String(year).padStart(4, '0');
     const m = String(month).padStart(2, '0');
     if (!/^\d{4}$/.test(y) || !/^(0[1-9]|1[0-2])$/.test(m)) throw new Error('달이 올바르지 않습니다.');
+    const prefix = `${y}/${m}/`;
     let names;
     try {
       names = await fs.readdir(path.join(root, y, m));
     } catch (err) {
-      if (err.code === 'ENOENT') return [];
+      if (err.code === 'ENOENT') {
+        for (const id of noteMemo.keys()) if (id.startsWith(prefix)) noteMemo.delete(id);
+        return [];
+      }
       throw err;
     }
-    const events = await listEvents().catch(() => []);
+    const [byNote, people] = await Promise.all([eventsByNote(), depts.stamp()]);
+    const seen = new Set();
     const notes = await Promise.all(
       names
         .filter((n) => {
@@ -555,32 +584,44 @@ function createStore(rootDir) {
           return hit && hit[1] === y && hit[2] === m && isDate(n.slice(0, 10));
         })
         .map(async (n) => {
-          const id = `${y}/${m}/${n}`;
+          const id = `${prefix}${n}`;
+          seen.add(id);
           try {
-            const [text, meta, stat] = await Promise.all([
-              fs.readFile(notePath(id), 'utf8'),
-              readMeta(id),
-              fs.stat(notePath(id)),
-            ]);
-            const body = text.replace(/^﻿/, '');
-            const w = await depts.who(n.slice(0, 10), body, meta.from);
-            return {
-              id,
-              date: n.slice(0, 10),
-              title: titleOf(id, meta),
-              summary: summaryOf(meta, body),
-              points: freshPoints(meta, body),
-              createdAt: meta.createdAt || stat.birthtime.toISOString(),
-              sender: w.sender,
-              dept: w.dept,
-              senderSet: typeof meta.from === 'string', // 사용자가 정했음('모름' 포함)
-              found: await countFound(id, n.slice(0, 10), body, meta, events),
-            };
+            const full = notePath(id);
+            const [stat, metaStat] = await Promise.all([fs.stat(full), statOrNull(metaPath(id))]);
+            const sig = `${sigOf(stat)}|${sigOf(metaStat)}|${people}`;
+            let hit = noteMemo.get(id);
+            if (hit?.sig !== sig) {
+              const date = n.slice(0, 10);
+              const [text, meta] = await Promise.all([fs.readFile(full, 'utf8'), readMeta(id)]);
+              const body = text.replace(/^﻿/, '');
+              const w = await depts.who(date, body, meta.from);
+              hit = {
+                sig,
+                item: {
+                  id,
+                  date,
+                  title: titleOf(id, meta),
+                  summary: summaryOf(meta, body),
+                  points: freshPoints(meta, body),
+                  createdAt: meta.createdAt || stat.birthtime.toISOString(),
+                  sender: w.sender,
+                  dept: w.dept,
+                  senderSet: typeof meta.from === 'string', // 사용자가 정했음('모름' 포함)
+                },
+                dates: await findDates(body, date),
+                skip: new Set(dismissedOf(meta)),
+              };
+              noteMemo.set(id, hit);
+            }
+            return { ...hit.item, points: [...hit.item.points], found: countLeft(hit.dates, hit.skip, byNote.get(id) ?? []) };
           } catch {
+            noteMemo.delete(id);
             return null; // 읽는 사이에 옮겨진 파일
           }
         }),
     );
+    for (const id of noteMemo.keys()) if (id.startsWith(prefix) && !seen.has(id)) noteMemo.delete(id);
     return notes
       .filter(Boolean)
       .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));

@@ -1,8 +1,10 @@
 // 선생님들이 Node.js 없이 바로 쓰는 묶음 만들기: release\담벼락\담벼락.exe 와 release\dambyeorak-windows-x64-v버전.zip
+// (자동 업데이트용 release\dambyeorak-app-update-v버전.zip, release\latest.json 도 함께)
 // 쓰는 법: npm run pack  (먼저 npm install로 Electron을 받아 두어야 한다)
 // Electron 실행 파일 옆 resources\app 폴더에 앱을 넣는 방식(Electron 공식 배포 방법)이라 따로 꾸러미가 필요 없다.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { zipDir } from './zip-dir.mjs';
 
@@ -56,6 +58,19 @@ fs.writeFileSync(path.join(out, '읽어보기.txt'), `﻿${readme}\r\n`, 'utf8')
 
 // 4) zip
 const { count, raw } = zipDir(out, zipFile, NAME);
-const mb = (n) => `${(n / 1024 / 1024).toFixed(0)}MB`;
+const mb = (n) => `${(n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)}MB`;
 console.log(`[pack] ${path.relative(root, out)}\\${NAME}.exe (${count}개 파일, ${mb(raw)})`);
 console.log(`[pack] ${path.relative(root, zipFile)} (${mb(fs.statSync(zipFile).size)})`);
+
+// 5) 자동 업데이트용: 앱 부분만 담은 zip(resources\app과 읽어보기)과 버전 정보 latest.json.
+// 담벼락은 latest.json을 읽고, Electron 버전이 같으면 작은 zip만 받는다(다르면 위의 전체 zip).
+// 셋 다 Release에 올린다. 선생님이 직접 받을 것은 전체 zip 하나뿐이다.
+const appZip = path.join(releaseDir, `dambyeorak-app-update-v${pkg.version}.zip`);
+fs.rmSync(appZip, { force: true });
+const appPart = zipDir(out, appZip, NAME, { include: (rel) => rel.startsWith('resources/app/') || rel === '읽어보기.txt' });
+const electron = fs.readFileSync(path.join(out, 'version'), 'utf8').trim();
+const describe = (file) => ({ name: path.basename(file), size: fs.statSync(file).size, sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') });
+const latest = { version: pkg.version, electron, full: describe(zipFile), app: describe(appZip) };
+fs.writeFileSync(path.join(releaseDir, 'latest.json'), `${JSON.stringify(latest, null, 2)}\n`);
+console.log(`[pack] ${path.relative(root, appZip)} (${appPart.count}개 파일, ${mb(latest.app.size)}, Electron ${electron})`);
+console.log(`[pack] ${path.relative(root, path.join(releaseDir, 'latest.json'))}`);

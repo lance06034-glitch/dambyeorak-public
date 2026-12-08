@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { pickAsset, okFinalUrl, download, checkExtracted, writable, helperScript, launchHelper, readResult, psQuote } = require('../electron/updater.cjs');
+const { pickAsset, parseLatest, packagesFor, okFinalUrl, download, checkExtracted, writable, helperScript, launchHelper, readResult, psQuote, LATEST_URL } = require('../electron/updater.cjs');
 
 const MB = 1024 * 1024;
 const release = (assets) => ({ tag_name: 'v0.3.2', assets });
@@ -136,4 +136,78 @@ test('result file is read once', () => {
   assert.match(readResult(file, '0.3.1').message, /꺼지지 않아/);
   fs.writeFileSync(file, '깨진 파일');
   assert.equal(readResult(file, '0.3.1').ok, false);
+});
+
+const latest = {
+  version: '0.3.3',
+  electron: '45.5.0',
+  full: { name: 'dambyeorak-windows-x64-v0.3.3.zip', size: 143 * MB, sha256: 'A'.repeat(64) },
+  app: { name: 'dambyeorak-app-update-v0.3.3.zip', size: 2 * MB, sha256: 'b'.repeat(64) },
+};
+
+test('latest.json gives both zips with GitHub download addresses', () => {
+  assert.match(LATEST_URL, /^https:\/\/github\.com\/lance06034-glitch\/dambyeorak-public\/releases\/latest\/download\/latest\.json$/);
+  const info = parseLatest(latest);
+  assert.deepEqual(info.asset, { name: latest.full.name, url: `https://github.com/lance06034-glitch/dambyeorak-public/releases/download/v0.3.3/${latest.full.name}`, size: 143 * MB, sha256: 'a'.repeat(64) });
+  assert.deepEqual(info.app, { name: latest.app.name, url: `https://github.com/lance06034-glitch/dambyeorak-public/releases/download/v0.3.3/${latest.app.name}`, size: 2 * MB, sha256: 'b'.repeat(64), electron: '45.5.0' });
+  assert.equal(parseLatest(latest, { base: 'http://127.0.0.1:9/download/' }).app.url, `http://127.0.0.1:9/download/v0.3.3/${latest.app.name}`);
+  // 맞지 않는 곳이 있으면 쓰지 않는다(전체가 없으면 null → API로 봄, 앱 부분만 이상하면 전체만).
+  assert.equal(parseLatest({ ...latest, version: 'v0.3.3' }), null);
+  assert.equal(parseLatest({ ...latest, full: { ...latest.full, name: 'dambyeorak-windows-x64-v0.3.2.zip' } }), null);
+  assert.equal(parseLatest({ ...latest, full: { ...latest.full, sha256: 'x' } }), null);
+  assert.equal(parseLatest({ ...latest, full: { ...latest.full, name: '../evil.zip' } }), null);
+  assert.equal(parseLatest({ ...latest, app: { ...latest.app, name: 'dambyeorak-app-update-v0.3.2.zip' } }).app, null);
+  assert.equal(parseLatest({ ...latest, app: { ...latest.app, size: 10 } }).app, null);
+  assert.equal(parseLatest({ ...latest, electron: undefined }).app, null);
+  assert.equal(parseLatest({ ...latest, app: undefined }).app, null);
+  assert.equal(parseLatest(null), null);
+});
+
+test('small app zip only when Electron is the same, full zip after it', () => {
+  const info = parseLatest(latest);
+  assert.deepEqual(packagesFor(info, '45.5.0').map((p) => [p.name, p.appOnly]), [[latest.app.name, true], [latest.full.name, false]]);
+  assert.deepEqual(packagesFor(info, '46.0.0').map((p) => p.appOnly), [false]);
+  assert.deepEqual(packagesFor({ ...info, app: null }, '45.5.0').map((p) => p.appOnly), [false]);
+  assert.deepEqual(packagesFor({ version: '0.3.3', asset: null, app: null }, '45.5.0'), []);
+  assert.deepEqual(packagesFor(null, '45.5.0'), []);
+});
+
+test('app-only zip may hold only resources/app and the readme', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), '앱만 '));
+  const top = path.join(dir, '담벼락');
+  const app = path.join(top, 'resources', 'app');
+  assert.throws(() => checkExtracted(dir, '0.3.3', { appOnly: true }), /앱이 없습니다/);
+  fs.mkdirSync(path.join(app, 'electron'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'electron', 'main.cjs'), '');
+  fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ version: '0.3.3' }));
+  fs.writeFileSync(path.join(top, '읽어보기.txt'), 'x');
+  assert.equal(checkExtracted(dir, '0.3.3', { appOnly: true }), top); // exe 없어도 됨
+  assert.throws(() => checkExtracted(dir, '0.3.4', { appOnly: true }), /0\.3\.3/);
+  fs.writeFileSync(path.join(top, 'resources', 'default_app.asar'), 'x');
+  assert.throws(() => checkExtracted(dir, '0.3.3', { appOnly: true }), /앱 부분만이 아닙니다/);
+  fs.rmSync(path.join(top, 'resources', 'default_app.asar'));
+  fs.writeFileSync(path.join(top, '담벼락.exe'), 'x');
+  assert.throws(() => checkExtracted(dir, '0.3.3', { appOnly: true }), /앱 부분만이 아닙니다/);
+});
+
+test('app-only helper keeps and restores resources only, and ignores its own runner', () => {
+  const base = { pid: 1, src: 'C:\\임시\\새 버전\\담벼락', dst: 'C:\\담벼락', keep: 'C:\\임시\\이전', result: 'r', version: '0.3.3', from: '0.3.2', relaunch: true };
+  const full = helperScript(base);
+  const part = helperScript({ ...base, appOnly: true });
+  assert.match(full, /Copy-Tree \$dst \$keep @\('\/MIR'\)/);
+  assert.match(full, /Copy-Tree \$keep \$dst @\('\/MIR'\)/);
+  assert.match(part, /Copy-Tree \(Join-Path \$dst 'resources'\) \(Join-Path \$keep 'resources'\) @\('\/MIR'\)/);
+  assert.match(part, /Copy-Tree \(Join-Path \$keep 'resources'\) \(Join-Path \$dst 'resources'\) @\('\/MIR'\)/);
+  assert.doesNotMatch(part, /Copy-Tree \$dst \$keep/);
+  for (const s of [full, part]) assert.match(s, /\$_\.Id -ne \$helperPid/);
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), '앱만 도우미 '));
+  const calls = [];
+  const runner = 'C:\\담벼락\\담벼락.exe';
+  launchHelper({ ...base, keep: path.join(stage, '이전'), result: path.join(stage, 'r.json'), appOnly: true }, { runner, stage, log: path.join(stage, 'log.txt') }, (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { unref() {} }; });
+  assert.equal(calls[0].cmd, runner);
+  const job = JSON.parse(fs.readFileSync(calls[0].args[1], 'utf8'));
+  assert.equal(job.exe, 'C:\\담벼락\\담벼락.exe'); // 다시 켜는 것은 담벼락 폴더의 exe
+  assert.match(job.script, /\$dst = 'C:\\담벼락'/);
+  assert.match(job.script, /Join-Path \$keep 'resources'/);
+  assert.match(fs.readFileSync(calls[0].args[0], 'utf8'), /DAMBYEORAK_HELPER_PID: String\(process\.pid\)/);
 });
